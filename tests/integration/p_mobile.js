@@ -273,13 +273,10 @@ module.exports = (H) => {
     });
   });
 
-  test('130 send-otp needs the puzzle from mobile clients (web unchanged); verify-otp accepts but does not require it; forgot-password works with it', async () => {
+  test('130 send-otp needs no puzzle from mobile or web clients; verify-otp accepts but does not require it; forgot-password works with it', async () => {
     await withProvider('pow', async () => {
-      const noTok = await api('POST', U('/send-otp'), { headers: mobileHdr, body: { userRole: 'STUDENT', mobile: M3, libraryId: ctx.ids.library } });
-      expectStatus(noTok, 403, 'mobile send-otp without a token');
-      const { token } = await solve(mobileHdr);
-      const sent = await api('POST', U('/send-otp'), { headers: mobileHdr, body: { userRole: 'STUDENT', mobile: M3, libraryId: ctx.ids.library, humanToken: token } });
-      ok(sent, 'mobile send-otp with a solved puzzle');
+      const sent = await api('POST', U('/send-otp'), { headers: mobileHdr, body: { userRole: 'STUDENT', mobile: M3, libraryId: ctx.ids.library } });
+      ok(sent, 'mobile send-otp with no token');
       const otp = String(data(sent).otp || sent.body.otp);
       // verify-otp: no token required
       const v = await api('POST', U('/verify-otp'), { headers: mobileHdr, body: { userRole: 'STUDENT', mobile: M3, otp, libraryId: ctx.ids.library } });
