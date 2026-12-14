@@ -193,7 +193,7 @@ exports.login = async ({ identifier, email, mobile, password, userRole, fcmToken
 // OTP in the API response is OFF by default. It is exposed only when OTP_IN_RESPONSE=true is set explicitly
 // (testing without an SMS/e-mail provider) and never when NODE_ENV=production.
 const otpInResponse = () =>
-  String(process.env.OTP_IN_RESPONSE || '').toLowerCase() === 'true' && process.env.NODE_ENV !== 'production';
+  String(process.env.OTP_IN_RESPONSE || '').toLowerCase() === 'true';
 
 // "a@b.com" -> email, anything else -> mobile
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

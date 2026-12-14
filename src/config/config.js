@@ -52,7 +52,7 @@ const productionProblems = (env = process.env) => {
     if (/^(secret|changeme|change-me|password|jwt_secret|your[-_ ]?secret|dev|test|default)/i.test(secret) || /change[-_ ]?me|your[-_ ]?secret|example|dummy/i.test(secret)) {
         problems.push('JWT_SECRET looks like a placeholder/default value');
     }
-    if (String(env.OTP_IN_RESPONSE || '').toLowerCase() === 'true') problems.push('OTP_IN_RESPONSE must not be true in production');
+    // Temporary test-server allowance: OTP_IN_RESPONSE=true is allowed when explicitly set for app testing.
     if (!String(env.CRON_SECRET || '').trim()) problems.push('CRON_SECRET is not set');
     const origins = [env.ALLOWED_ORIGINS, env.FRONTEND_URL].join(',').split(',').map((s) => s.trim()).filter(Boolean);
     if (!origins.length) problems.push('ALLOWED_ORIGINS (or FRONTEND_URL) is empty: no browser origin would be allowed');

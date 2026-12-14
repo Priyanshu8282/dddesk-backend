@@ -30,7 +30,7 @@ const sendOtp = async (rawMobile) => {
     try {
         await require('./notification.service').deliverOtp({ channel: 'sms', to: mobile, otp, purpose: 'registration' });
     } catch (_) { /* delivery failure is not surfaced */ }
-    return { otp, isDev: String(process.env.OTP_IN_RESPONSE || '').toLowerCase() === 'true' && process.env.NODE_ENV !== 'production' };
+    return { otp, isDev: String(process.env.OTP_IN_RESPONSE || '').toLowerCase() === 'true' };
 };
 
 const verifyOtp = async (rawMobile, otp) => {
