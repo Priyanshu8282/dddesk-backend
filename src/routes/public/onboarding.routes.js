@@ -28,6 +28,6 @@ router.get('/human-challenge', humanLimiter, ctrl.humanChallenge);
 // Signup wizard (all need the registration token from /register/verify-otp)
 router.get('/register/draft', draftLimiter, ctrl.getDraft);
 router.patch('/register/draft', draftLimiter, validate(v.patchDraft), ctrl.patchDraft);
-router.post('/register/complete', completeLimiter, otpVerifyLimiter, requireHumanRegistration, validate(v.completeBody), ctrl.complete);
+router.post('/register/complete', completeLimiter, otpVerifyLimiter, validate(v.completeBody), ctrl.complete);
 
 module.exports = router;

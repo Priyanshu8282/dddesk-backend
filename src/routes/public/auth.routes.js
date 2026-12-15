@@ -26,7 +26,7 @@ router.get('/admin-image/:id', authController.getPublicProfileImage);
 router.get('/library-image/:id', authController.getPublicProfileImage);
 
 // Public Library Registration (Self-onboarding). Always creates a PENDING library; role is resolved server side.
-router.post('/register/send-otp', otpLimiter, accountOtpLimiter, requireHumanRegistration, validate(libraryValidation.regSendOtp), adminController.sendRegistrationOtp);
+router.post('/register/send-otp', otpLimiter, accountOtpLimiter, validate(libraryValidation.regSendOtp), adminController.sendRegistrationOtp);
 router.post('/register/verify-otp', otpVerifyLimiter, accountOtpVerifyLimiter, validate(libraryValidation.regVerifyOtp), adminController.verifyRegistrationOtp);
 router.post('/register', registerLimiter, requireHumanLegacy, upload.publicFields([{ name: 'profileImage', maxCount: 1 }, { name: 'logo', maxCount: 1 }, { name: 'photos', maxCount: 5 }]), validate(libraryValidation.register), adminController.registerLibrary);
 
