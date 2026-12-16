@@ -330,7 +330,7 @@ const generateQR = async (libraryId) => {
     const lib = String(libraryId);
     const nowSec = Math.floor(Date.now() / 1000);
     const win = Math.floor(nowSec / QR_WINDOW_SEC);
-    const nonce = `${lib}:${win}`;
+    const nonce = `${lib}:${win}:${crypto.randomBytes(6).toString('hex')}`;
     const exp = (win + 2) * QR_WINDOW_SEC; // current window + one grace window
     const token = jwt.sign({ type: 'attendance_qr', lib, win, jti: nonce, exp }, qrSecret(), { algorithm: 'HS256', noTimestamp: true });
     try {
