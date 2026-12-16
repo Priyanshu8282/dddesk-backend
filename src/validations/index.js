@@ -15,6 +15,7 @@ const couponValidation = require('./coupon.validation');
 const reviewValidation = require('./review.validation');
 const reportValidation = require('./report.validation');
 const aiValidation = require('./ai.validation');
+const studyToolsValidation = require('./studyTools.validation');
 
 module.exports = {
     authValidation,
@@ -33,5 +34,6 @@ module.exports = {
     couponValidation,
     reviewValidation,
     reportValidation,
-    aiValidation
+    aiValidation,
+    studyToolsValidation
 };

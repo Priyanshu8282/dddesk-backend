@@ -81,6 +81,7 @@ router.use('/students', studentRoutes);
 router.use('/plans', planRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/attendance', attendanceRoutes);
+router.use('/study-tools', require('./studyTools.routes'));
 router.use('/seats', seatRoutes);
 router.use('/expenses', expenseRoutes);
 router.use('/enquiries', enquiryRoutes);
