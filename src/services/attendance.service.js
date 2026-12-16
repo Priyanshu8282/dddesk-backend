@@ -420,7 +420,22 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
 
     if (payload) {
         const claimed = await claimQR(payload, libraryId, student._id, direction);
-        if (!claimed) throw new ApiError(409, 'You already used this QR code. Please scan the next one.');
+        if (!claimed) {
+            // This student already claimed this exact QR window. Usually that means their first scan DID go
+            // through (checked in / checked out) but the response never reached the phone (slow network, app
+            // retry) and they scanned again while the same 60s code was still on screen. If reality already
+            // matches what they were trying to do, report that success instead of a confusing "already used"
+            // error; only a genuine duplicate attempt (state unchanged) is a real error.
+            const nowOpen = await findOpenSession(student._id, libraryId);
+            if (direction === 'in' && nowOpen) {
+                return { action: 'check-in', attendance: nowOpen, warnings };
+            }
+            if (direction === 'out' && !nowOpen) {
+                const lastClosed = await Attendance.findOne({ studentId: student._id, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 });
+                if (lastClosed) return { action: 'check-out', attendance: lastClosed, warnings };
+            }
+            throw new ApiError(409, 'You already used this QR code. Please scan the next one.');
+        }
     }
     try {
         const session = direction === 'in'
