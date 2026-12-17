@@ -149,10 +149,19 @@ const applyScheduledChanges = async (now = new Date()) => {
     return res;
 };
 
-/** 2. trial/subscription ended -> grace; grace ended -> suspend (only if still unpaid: CAS on the expiry we read) */
+/**
+ * 2. trial/subscription ended -> grace; grace ended -> downgrade to the Free plan (never suspend/block login
+ * for an unpaid renewal: the owner should still be able to open the library, just on the free tier, until they
+ * choose to upgrade again). Only a manual super-admin action suspends a library now (superLibrary.service).
+ */
 const processLapsed = async (now = new Date()) => {
-    const res = { graced: 0, suspended: 0 };
+    const res = { graced: 0, downgradedToFree: 0 };
     const planOf = planCache();
+    const { planSet } = require('./subscription.service');
+    const freePlan = await PlatformPlan.findOne({ isActive: true, isDeleted: false, monthlyPrice: 0 })
+        .sort({ isDefault: -1, sortOrder: 1 })
+        .select('name maxStudents maxSeats maxStaff maxBranches')
+        .lean();
     const filter = {
         isDeleted: false, status: 'active',
         $or: [{ subscriptionExpiry: { $lt: now } }, { subscriptionExpiry: null, trialEndsAt: { $lt: now } }]
@@ -175,17 +184,20 @@ const processLapsed = async (now = new Date()) => {
                 await notifyOwners('subscription-grace', lib._id, { graceEndsOn: fmtDate(st.graceEndsAt) });
             }
         } else if (st.state === 'expired') {
+            const set = freePlan
+                ? { ...planSet(freePlan, 'monthly'), subscriptionExpiry: null, trialEndsAt: null, subscriptionIsTrial: false, subscriptionStatus: 'active' }
+                : { subscriptionPlan: 'free', subscriptionPlanId: null, subscriptionExpiry: null, trialEndsAt: null, subscriptionIsTrial: false, subscriptionStatus: 'active' };
             const r = await Library.updateOne(
                 { _id: lib._id, status: 'active', isDeleted: false, ...same },
-                { $set: { status: 'suspended', statusReason: L.SUSPEND_REASON, subscriptionStatus: 'expired' } }
+                { $set: set, $unset: { pendingPlanChange: '' } }
             );
             if (r.modifiedCount) {
-                res.suspended++;
+                res.downgradedToFree++;
                 invalidateAuthCacheForLibrary(lib._id);
-                systemAudit(lib._id, 'subscription.suspended', 'Library', lib._id, { endedOn: st.expiresAt, graceEndedAt: st.graceEndsAt });
-                await notifyOwners('subscription-suspended', lib._id);
+                systemAudit(lib._id, 'subscription.downgradedToFree', 'Library', lib._id, { from: lib.subscriptionPlan, to: freePlan?.name || 'free', endedOn: st.expiresAt, graceEndedAt: st.graceEndsAt });
+                await notifyOwners('subscription-downgraded-to-free', lib._id, { planName: freePlan?.name || 'Free' });
                 require('./platformAlerts.service').notify('subscriptionSuspended', {
-                    message: `${lib.name || 'A library'} was suspended because its subscription ended and the grace period is over.`,
+                    message: `${lib.name || 'A library'} moved to the Free plan because its subscription ended and the grace period is over.`,
                     libraryId: lib._id, dedupeKey: String(lib._id), data: { libraryId: lib._id },
                 });
             }

@@ -20,6 +20,7 @@ Before running any script on a production database:
 | `provision_library_roles.js` | Seeds standard roles (Owner, Manager, Staff) for newly registered libraries. |
 | `rearrange_sidebar.js` | Reorders sidebar modules according to updated navigation specs. |
 | `report_duplicate_mobiles.js` | Audits and outputs any student/admin records sharing duplicate mobile numbers. |
+| `migrate_suspended_to_free.js` | One-time repair: reactivates libraries stuck `suspended` from a lapsed subscription (pre-dating the Free-plan-downgrade fix) and moves them onto the Free plan. Dry run by default; pass `--apply` to write. |
 
 ## Running a Script
 From the `backend` directory:

@@ -93,6 +93,7 @@ router.use('/feedback', reviewRoutes); // alias for feedback
 router.use('/reports', reportRoutes);
 router.use('/ai', aiRoutes);
 router.use('/assistant', aiRoutes); // alias for assistant
+router.use('/student-help', require('./studentHelp.routes'));
 
 // Content Modules
 router.use('/stories', storyRoutes);

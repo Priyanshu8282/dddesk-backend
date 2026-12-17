@@ -108,30 +108,28 @@ module.exports = (H) => {
     assert.equal(new Date(again.subscriptionExpiry).getTime(), new Date(fixed.subscriptionExpiry).getTime(), 'repair is idempotent');
   });
 
-  test('44 lapse -> suspend -> reinstate is not undone by the cron; plan assign reinstates', async () => {
+  test('44 lapse -> downgrade to Free (never suspend/block login for non-payment); manual suspend is separate', async () => {
     const cron = require(SRC + '/services/subscriptionCron.service');
     const col = L.state.mongoose.connection.db.collection('libraries');
     const lid = new (L.state.mongoose.Types.ObjectId)(ctx.ids.library2);
     await col.updateOne({ _id: lid }, { $set: { subscriptionExpiry: new Date(Date.now() - 30 * 86400000), subscriptionIsTrial: false } });
     await cron.processLapsed();
     let l2 = await col.findOne({ _id: lid });
-    console.log('after lapse: status=', l2.status, 'reason=', l2.statusReason);
-    assert.equal(l2.status, 'suspended', 'a library 30 days past expiry (grace 7) is suspended');
+    console.log('after lapse: status=', l2.status, 'plan=', l2.subscriptionPlan, 'subscriptionStatus=', l2.subscriptionStatus);
+    assert.equal(l2.status, 'active', 'a library 30 days past expiry (grace 7) is switched to the Free plan, never suspended/blocked');
+    assert.equal(l2.subscriptionStatus, 'active');
+    assert.equal(l2.subscriptionExpiry, null, 'the free plan has no expiry to track');
     const login = await api('POST', U('/login'), { body: { identifier: 'owner@lib2.test', password: 'Owner#22222' } });
-    assert.ok(login.status >= 400, 'suspended library owners cannot sign in: ' + msg(login));
-    ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/reinstate`), { token: T('super') }), 'reinstate');
-    l2 = await col.findOne({ _id: lid });
-    assert.equal(l2.status, 'active');
+    ok(login, 'owners can still sign in after their plan lapses: ' + msg(login));
     await cron.processLapsed();
     l2 = await col.findOne({ _id: lid });
-    assert.equal(l2.status, 'active', 'the next cron run must not re-suspend a reinstated library');
-    ok(await api('POST', U('/login'), { body: { identifier: 'owner@lib2.test', password: 'Owner#22222' } }), 'owner signs in again');
-    // suspended manually, then plan assignment after payment brings it back only for non-payment suspensions
+    assert.equal(l2.status, 'active', 'a second cron run on an already-downgraded library is a no-op');
+    // a manual suspension (super admin, unrelated to non-payment) is a completely separate mechanism and still works
     ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/suspend`), { token: T('super'), body: { reason: 'policy violation' } }), 'manual suspend');
     ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/plan`), { token: T('super'), body: { planId: ctx.ids.platformPlan } }), 'assign plan');
     l2 = await col.findOne({ _id: lid });
     assert.equal(l2.status, 'suspended', 'a manual (non-payment) suspension survives a plan assignment');
-    ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/reinstate`), { token: T('super') }), 'reinstate again');
+    ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/reinstate`), { token: T('super') }), 'reinstate');
   });
 
   test('45 reject/approve flow: failed provisioning does not strand a library', async () => {

@@ -171,12 +171,12 @@ const TEMPLATES = {
     'subscription-grace': {
         audience: 'admins', type: 'subscription_alert',
         title: 'Subscription ended - grace period',
-        body: 'Your subscription for {{libraryName}} has ended. You have until {{graceEndsOn}} to renew before the library is suspended.'
+        body: 'Your subscription for {{libraryName}} has ended. You have until {{graceEndsOn}} to renew before the library moves to the Free plan.'
     },
-    'subscription-suspended': {
+    'subscription-downgraded-to-free': {
         audience: 'admins', type: 'subscription_alert',
-        title: 'Library suspended',
-        body: '{{libraryName}} was suspended because the subscription expired. Renew your plan to reactivate it instantly.'
+        title: 'Moved to the {{planName}} plan',
+        body: '{{libraryName}} moved to the {{planName}} plan because the subscription expired and the grace period is over. You can still log in and use the library; upgrade any time to get your old limits back.'
     },
     'subscription-reinstated': {
         audience: 'admins', type: 'subscription_alert',
