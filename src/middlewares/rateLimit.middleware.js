@@ -50,12 +50,22 @@ const accountKey = (req) => {
 };
 // Authenticated actions are limited per user (falls back to the IP)
 const userKey = (req) => (req.user && req.user._id ? 'u:' + String(req.user._id) : ipKeyGenerator(req.ip));
+// Registration OTP: mobile is the one account identifier (an optional email on the same request is only an extra
+// delivery channel). Keying on mobile only - never letting a supplied email take priority, as accountKey would -
+// stops an attacker from dodging the per-account lock by sending a different email with the same victim mobile each time.
+const mobileKey = (req) => {
+    const m = String((req.body || {}).mobile || '').trim().toLowerCase().slice(0, 120);
+    return m ? 'a:' + m : ipKeyGenerator(req.ip);
+};
 
 const loginLimiter = make(15 * 60 * 1000, 10, 'Too many login attempts. Please try again after 15 minutes.', { name: 'login' });
 const accountLoginLimiter = make(15 * 60 * 1000, 20, 'Too many attempts for this account. Please try again later.', { name: 'login-acct', keyGenerator: accountKey });
 const otpLimiter = make(10 * 60 * 1000, 8, 'Too many OTP requests. Please try again after 10 minutes.', { name: 'otp' });
 // One account can be sent at most a few codes (stops SMS/e-mail bombing of a victim from many IPs)
 const accountOtpLimiter = make(10 * 60 * 1000, 5, 'Too many OTP requests for this account. Please try again after 10 minutes.', { name: 'otp-acct', keyGenerator: accountKey });
+// Registration send-otp has its own account-keyed limiter (see mobileKey above): the request body may carry an
+// optional email purely for delivery, and that must never be usable to reset the per-mobile OTP budget.
+const regOtpAcctLimiter = make(10 * 60 * 1000, 5, 'Too many OTP requests for this account. Please try again after 10 minutes.', { name: 'reg-otp-acct', keyGenerator: mobileKey });
 // Verifying has its own budget (the 5-attempt lock on the OTP itself is the real brute-force guard)
 const otpVerifyLimiter = make(10 * 60 * 1000, 20, 'Too many OTP attempts. Please try again after 10 minutes.', { name: 'otp-verify' });
 const accountOtpVerifyLimiter = make(10 * 60 * 1000, 12, 'Too many OTP attempts for this account. Please try again after 10 minutes.', { name: 'otp-verify-acct', keyGenerator: accountKey });
@@ -100,7 +110,7 @@ const webhookLimiter = make(60 * 1000, Number(process.env.WEBHOOK_RATE_LIMIT_PER
 
 module.exports = {
     limiter, accountKey, userKey,
-    loginLimiter, accountLoginLimiter, otpLimiter, accountOtpLimiter, otpVerifyLimiter, accountOtpVerifyLimiter,
+    loginLimiter, accountLoginLimiter, otpLimiter, accountOtpLimiter, regOtpAcctLimiter, otpVerifyLimiter, accountOtpVerifyLimiter,
     generalLimiter, apiLimiter, refreshLimiter,
     registerLimiter, enquiryLimiter, studentLoginLimiter, aiLimiter, reviewLimiter,
     paymentWriteLimiter, refundLimiter, exportLimiter, broadcastLimiter, webhookLimiter, studentHelpLimiter,

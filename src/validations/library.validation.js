@@ -193,7 +193,8 @@ const auditQuery = z.object({
     })
 });
 
-const regSendOtp = z.object({ body: z.object({ mobile }) });
+// email is optional: when a real (non-empty) address is given, the OTP is also sent there, alongside the required SMS
+const regSendOtp = z.object({ body: z.object({ mobile, email: emptyToUndef(z.string().trim().toLowerCase().email('Enter a valid email address').optional()) }) });
 const regVerifyOtp = z.object({ body: z.object({ mobile, otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits') }) });
 
 module.exports = { regSendOtp, regVerifyOtp, register, updateProfile, changePassword, auditQuery, objectId, json, bool, num, mobile, stringList };

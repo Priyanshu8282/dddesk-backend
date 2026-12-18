@@ -34,7 +34,7 @@ exports.createLibrary = catchAsync(async (req, res) => {
 // Public self-registration (always pending approval)
 exports.sendRegistrationOtp = catchAsync(async (req, res) => {
   await assertRegistrationOpen();
-  const r = await require('../services/registrationVerification.service').sendOtp(req.body.mobile);
+  const r = await require('../services/registrationVerification.service').sendOtp(req.body.mobile, req.body.email);
   const dev = r.isDev && r.otp;
   res.status(200).json({ success: true, message: 'An OTP has been sent to the mobile number', data: { isOTP: true, ...(dev ? { otp: r.otp } : {}) } });
 });

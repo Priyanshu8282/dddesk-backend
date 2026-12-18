@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const V = require(path.join(__dirname, '..', '..', 'src', 'validations'));
+const libraryValidation = require(path.join(__dirname, '..', '..', 'src', 'validations', 'library.validation'));
 const ID = '64b7f0c2a1b2c3d4e5f60718';
 const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 
@@ -110,6 +111,17 @@ test('expenses', () => {
   bad(s, { body: { title: 'E', amount: 10 } }, 'short title');
   bad(s, { body: { title: 'Electricity', amount: 10, paymentMethod: 'barter' } }, 'unknown method');
   bad(V.expenseValidation.updateExpense, { params: { id: 'xyz' }, body: { amount: 10 } }, 'bad id');
+});
+
+test('registration send-otp (optional email alongside the required mobile)', () => {
+  const s = libraryValidation.regSendOtp;
+  const d = ok(s, { body: { mobile: '9876500001' } });
+  assert.equal(d.body.email, undefined, 'email stays undefined when not given');
+  const d2 = ok(s, { body: { mobile: '9876500001', email: 'Owner@Example.com' } });
+  assert.equal(d2.body.email, 'owner@example.com', 'email is trimmed and lower-cased');
+  assert.equal(ok(s, { body: { mobile: '9876500001', email: '' } }).body.email, undefined, 'empty string email is treated as not given');
+  bad(s, { body: { mobile: '9876500001', email: 'not-an-email' } }, 'malformed email');
+  bad(s, { body: { email: 'owner@example.com' } }, 'mobile is still required');
 });
 
 test('complaints', () => {

@@ -19,7 +19,7 @@ const isRequired = () => {
     return process.env.NODE_ENV === 'production';
 };
 
-const sendOtp = async (rawMobile) => {
+const sendOtp = async (rawMobile, rawEmail) => {
     const mobile = normalizeMobile(rawMobile);
     const otp = String(crypto.randomInt(100000, 1000000));
     await RegistrationOtp.findOneAndUpdate(
@@ -27,9 +27,16 @@ const sendOtp = async (rawMobile) => {
         { $set: { otpHash: hash(mobile, otp), attempts: 0, expiresAt: new Date(Date.now() + OTP_TTL_MS) } },
         { upsert: true, new: true, setDefaultsOnInsert: true }
     );
+    // SMS is the required primary channel; e-mail is a best-effort extra when the caller gave one (there is no
+    // account yet at this point in registration, so there is no "placeholder" address to filter out here - the
+    // value only ever reaches us when the signup form collected a real address).
     try {
         await require('./notification.service').deliverOtp({ channel: 'sms', to: mobile, otp, purpose: 'registration' });
     } catch (_) { /* delivery failure is not surfaced */ }
+    const email = String(rawEmail || '').trim().toLowerCase();
+    if (email) {
+        require('./notification.service').deliverOtp({ channel: 'email', to: email, otp, purpose: 'registration' }).catch(() => {});
+    }
     return { otp, isDev: String(process.env.OTP_IN_RESPONSE || '').toLowerCase() === 'true' };
 };
 

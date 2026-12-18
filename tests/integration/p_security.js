@@ -152,6 +152,14 @@ module.exports = (H) => {
     assert.equal(last.status, 429, 'the 12th attempt from one IP is rate limited: ' + msg(last));
   });
 
+  test('33b registration OTP account limiter is keyed by mobile; a rotated email cannot dodge it', async () => {
+    const ip = '203.0.113.79';
+    const mobile = '9876500099';
+    let last;
+    for (let i = 0; i < 6; i += 1) last = await api('POST', U('/register/send-otp'), { ip, body: { mobile, email: `attacker${i}@evil.test` } });
+    assert.equal(last.status, 429, 'the 6th send-otp for the same mobile is rate limited even though every request used a different email: ' + msg(last));
+  });
+
   test('34 DPDP: data export, erase permission + anonymisation keeps fee records', async () => {
     const exp = await api('GET', P(`/students/${ctx.ids.s1}/data-export`), { token: T('owner') });
     ok(exp, 'export');

@@ -1419,7 +1419,9 @@ const getStudentLedger = async (libraryId, studentId, { limit = 100 } = {}) => {
     if (!student) throw new ApiError(404, 'Student not found');
     const [outstanding, charges, transactions] = await Promise.all([
         getOutstanding(libraryId, studentId),
-        Payment.find({ libraryId, studentId }).populate('planId', 'name').sort({ createdAt: -1 }).limit(limit).lean(),
+        // Drop internal verification/idempotency secrets (razorpaySignature, adjustment request signatures) before
+        // this ledger reaches either a student or staff client — nothing client-side ever needs them.
+        Payment.find({ libraryId, studentId }).select('-razorpaySignature -adjustments.requestSignature').populate('planId', 'name').sort({ createdAt: -1 }).limit(limit).lean(),
         PaymentTransaction.find({ libraryId, studentId, status: 'success' }).sort({ createdAt: -1 }).limit(limit).lean()
     ]);
     // Totals cover every charge, not just the (limited) rows returned above

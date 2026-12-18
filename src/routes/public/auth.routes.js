@@ -1,7 +1,7 @@
 const express = require('express');
 const authController = require('../../controllers/auth.controller');
 const adminController = require('../../controllers/admin.controller');
-const { loginLimiter, accountLoginLimiter, otpLimiter, accountOtpLimiter, otpVerifyLimiter, accountOtpVerifyLimiter, refreshLimiter, registerLimiter } = require('../../middlewares/rateLimit.middleware');
+const { loginLimiter, accountLoginLimiter, otpLimiter, accountOtpLimiter, regOtpAcctLimiter, otpVerifyLimiter, accountOtpVerifyLimiter, refreshLimiter, registerLimiter } = require('../../middlewares/rateLimit.middleware');
 const validate = require('../../middlewares/validate.middleware');
 const { authValidation } = require('../../validations');
 const libraryValidation = require('../../validations/library.validation');
@@ -26,7 +26,7 @@ router.get('/admin-image/:id', authController.getPublicProfileImage);
 router.get('/library-image/:id', authController.getPublicProfileImage);
 
 // Public Library Registration (Self-onboarding). Always creates a PENDING library; role is resolved server side.
-router.post('/register/send-otp', otpLimiter, accountOtpLimiter, requireHumanRegistration, validate(libraryValidation.regSendOtp), adminController.sendRegistrationOtp);
+router.post('/register/send-otp', otpLimiter, regOtpAcctLimiter, requireHumanRegistration, validate(libraryValidation.regSendOtp), adminController.sendRegistrationOtp);
 router.post('/register/verify-otp', otpVerifyLimiter, accountOtpVerifyLimiter, validate(libraryValidation.regVerifyOtp), adminController.verifyRegistrationOtp);
 router.post('/register', registerLimiter, requireHumanLegacy, upload.publicFields([{ name: 'profileImage', maxCount: 1 }, { name: 'logo', maxCount: 1 }, { name: 'photos', maxCount: 5 }]), validate(libraryValidation.register), adminController.registerLibrary);
 

@@ -2,7 +2,7 @@ const express = require('express');
 const adminController = require('../../controllers/admin.controller');
 const upload = require('../../middlewares/upload.middleware');
 const validate = require('../../middlewares/validate.middleware');
-const { requireStaff, requireOwner, requireSuperAdmin, requirePermission, blockImpersonation } = require('../../middlewares/access.middleware');
+const { requireStaff, requireSuperAdmin, requirePermission, blockImpersonation } = require('../../middlewares/access.middleware');
 const adminValidation = require('../../validations/admin.validation');
 const { superCreateLibrary } = require('../../validations/platform.validation');
 
