@@ -285,7 +285,7 @@ const findOtpAccount = async ({ email, mobile, userRole, libraryId }, { allowMan
 
 // Login OTP: works for super admin, library owner and staff (and students with userRole=STUDENT),
 // using an email OR a mobile number. Super admin / owner / staff all live in the Admin collection.
-exports.sendOTP = async ({ identifier, email, mobile, userRole, libraryId }) => {
+exports.sendOTP = async ({ identifier, email, mobile, userRole, libraryId }, { beforeIssue } = {}) => {
   const target = resolveTarget({ identifier, email, mobile });
   if (!target.email && !target.mobile) throw fail(400, 'Enter a valid email or mobile number');
   const channel = target.email ? 'email' : 'sms';
@@ -295,14 +295,16 @@ exports.sendOTP = async ({ identifier, email, mobile, userRole, libraryId }) => 
     // same mobile in several libraries: one code for all of them, the library is chosen after verification
     const live = found.many.filter(usable);
     if (!live.length) return noAccountOtp(channel, target);
+    if (beforeIssue) await beforeIssue(buildUserData(live[0], found.role));
     return issueOtp(live[0], { channel, purpose: 'login', target, siblings: live.slice(1) });
   }
   const { user } = found;
   if (!usable(user)) return noAccountOtp(channel, target);
+  if (beforeIssue) await beforeIssue(buildUserData(user, found.role));
   return issueOtp(user, { channel, purpose: 'login', target });
 };
 
-exports.verifyOTP = async ({ identifier, email, mobile, otp, userRole, fcmToken, libraryId }) => {
+exports.verifyOTP = async ({ identifier, email, mobile, otp, userRole, fcmToken, libraryId }, { beforeConsume } = {}) => {
   const role = isStudentRole(userRole) ? 'STUDENT' : 'ADMIN';
   const target = resolveTarget({ identifier, email, mobile });
   const found = await findOtpAccount({ ...target, userRole: role, libraryId }, { allowMany: true });
@@ -323,34 +325,40 @@ exports.verifyOTP = async ({ identifier, email, mobile, otp, userRole, fcmToken,
     assertAccountUsable(user, role);
   }
 
+  const userData = buildUserData(user, role);
+  if (beforeConsume) await beforeConsume(userData);
+
   const update = { $set: { lastLogin: new Date(), otp: null, otpExpires: null, otpAttempts: 0 } };
   if (fcmToken && !(user.fcmTokens || []).includes(fcmToken)) update.$addToSet = { fcmTokens: fcmToken };
   await modelOf(user).updateOne({ _id: user._id }, update);
 
   const token = buildToken(user, role, { libraryId: user.libraryId?._id || user.libraryId });
-  return { token, userData: buildUserData(user, role), role: role.toLowerCase() };
+  return { token, userData, role: role.toLowerCase() };
 };
 
-exports.forgotPassword = async ({ email, mobile, libraryId }) => {
+exports.forgotPassword = async ({ email, mobile, libraryId }, { beforeIssue } = {}) => {
   const target = resolveTarget({ email, mobile });
   const channel = target.email ? 'email' : 'sms';
-  const { user } = await findOtpAccount({ ...target, libraryId });
+  const { user, role } = await findOtpAccount({ ...target, libraryId });
   if (!user || user.status === false || user.status === 'inactive') return noAccountOtp(channel, target);
+  if (beforeIssue) await beforeIssue(buildUserData(user, role));
   return issueOtp(user, { channel, purpose: 'password reset', target });
 };
 
-exports.verifyResetOTP = async ({ email, mobile, otp, libraryId }) => {
+exports.verifyResetOTP = async ({ email, mobile, otp, libraryId }, { beforeConsume } = {}) => {
   const target = resolveTarget({ email, mobile });
-  const { user } = await findOtpAccount({ ...target, libraryId });
+  const { user, role } = await findOtpAccount({ ...target, libraryId });
   if (!user) throw fail(400, 'Invalid OTP');
   await checkOtp(user, otp);
+  if (beforeConsume) await beforeConsume(buildUserData(user, role));
 };
 
-exports.resetPassword = async ({ email, mobile, otp, newPassword, libraryId }) => {
+exports.resetPassword = async ({ email, mobile, otp, newPassword, libraryId }, { beforeConsume } = {}) => {
   const target = resolveTarget({ email, mobile });
-  const { user } = await findOtpAccount({ ...target, libraryId });
+  const { user, role } = await findOtpAccount({ ...target, libraryId });
   if (!user) throw fail(400, 'Invalid or expired OTP');
   await checkOtp(user, otp);
+  if (beforeConsume) await beforeConsume(buildUserData(user, role));
   user.password = newPassword; // hashed by the model pre-save hook
   user.tokensValidAfter = new Date(); // a forgotten/stolen password must also end existing sessions
   user.otp = null; user.otpExpires = null; user.otpAttempts = 0;

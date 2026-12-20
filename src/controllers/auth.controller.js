@@ -18,14 +18,21 @@ const loginIdentifier = (req) => (req.body && (req.body.identifier || req.body.e
 
 // During maintenance only super admins may sign in ('all' scope), or everyone except the chosen libraries ('libraries' scope).
 // A read-only window still lets people sign in (they can look at their data), so the method is passed as GET here.
+const maintenanceBodyFor = async (req, userData = {}) => maintenance.check({
+  method: 'GET', userType: userData.userType, userId: String(userData.id || userData._id || ''),
+  libraryId: String((userData.libraryId && userData.libraryId._id) || userData.libraryId || ''), ip: req.ip,
+});
+
 const maintenanceBlock = async (req, res, userData = {}) => {
-  const body = await maintenance.check({
-    method: 'GET', userType: userData.userType, userId: String(userData.id || userData._id || ''),
-    libraryId: String((userData.libraryId && userData.libraryId._id) || userData.libraryId || ''), ip: req.ip,
-  });
+  const body = await maintenanceBodyFor(req, userData);
   if (!body) return false;
   maintenance.sendBlocked(res, body);
   return true;
+};
+
+const assertNotInMaintenance = (req) => async (userData) => {
+  const body = await maintenanceBodyFor(req, userData);
+  if (body) throw Object.assign(new Error(body.message), { status: 503, maintenanceBody: body });
 };
 
 // Why a sign-in failed, in words an investigator can filter on
@@ -103,19 +110,24 @@ const otpResponse = (res, message, { otp, isDev, channel, sentTo, expiresInSecon
 };
 
 exports.sendOTP = catchAsync(async (req, res) => {
-  const r = await svc.sendOTP(req.body);
-  securityLog.record(req, { type: 'otp_request', outcome: 'success', meta: { channel: r.channel || null } });
-  otpResponse(res, 'If the number is registered, an OTP has been sent', r);
+  try {
+    const r = await svc.sendOTP(req.body, { beforeIssue: assertNotInMaintenance(req) });
+    securityLog.record(req, { type: 'otp_request', outcome: 'success', meta: { channel: r.channel || null } });
+    otpResponse(res, 'If the number is registered, an OTP has been sent', r);
+  } catch (err) {
+    if (err.maintenanceBody) return maintenance.sendBlocked(res, err.maintenanceBody);
+    throw err;
+  }
 });
 
 exports.verifyOTP = async (req, res, next) => {
   try {
-    const verified = await svc.verifyOTP(req.body);
-    if (await maintenanceBlock(req, res, verified.userData)) return;
+    const verified = await svc.verifyOTP(req.body, { beforeConsume: assertNotInMaintenance(req) });
     const result = await sessionService.startLoginSession(req, res, verified);
     securityLog.record(req, { type: 'login', outcome: 'success', userId: result.userData.id, userType: result.userData.userType, libraryId: result.userData.libraryId?._id || result.userData.libraryId || null, meta: { method: 'otp' } });
     return authSuccess(res, 'Login successful', result);
   } catch (err) {
+    if (err.maintenanceBody) return maintenance.sendBlocked(res, err.maintenanceBody);
     securityLog.record(req, { type: 'otp_verify', outcome: err.libraryStatus ? 'blocked' : 'failure', reason: reasonOf(err), meta: { status: err.status || null } });
     if (err.libraryStatus) return sendBlocked(res, err);
     return next(err);
@@ -123,20 +135,31 @@ exports.verifyOTP = async (req, res, next) => {
 };
 
 exports.forgotPassword = catchAsync(async (req, res) => {
-  const r = await svc.forgotPassword(req.body);
-  securityLog.record(req, { type: 'password_reset_request', outcome: 'success', meta: { channel: r.channel || null } });
-  otpResponse(res, 'If the account exists, an OTP has been sent', r);
+  try {
+    const r = await svc.forgotPassword(req.body, { beforeIssue: assertNotInMaintenance(req) });
+    securityLog.record(req, { type: 'password_reset_request', outcome: 'success', meta: { channel: r.channel || null } });
+    otpResponse(res, 'If the account exists, an OTP has been sent', r);
+  } catch (err) {
+    if (err.maintenanceBody) return maintenance.sendBlocked(res, err.maintenanceBody);
+    throw err;
+  }
 });
 
 exports.verifyResetOTP = catchAsync(async (req, res) => {
-  await svc.verifyResetOTP(req.body);
-  res.status(200).json({ success: true, message: 'OTP verified successfully' });
+  try {
+    await svc.verifyResetOTP(req.body, { beforeConsume: assertNotInMaintenance(req) });
+    res.status(200).json({ success: true, message: 'OTP verified successfully' });
+  } catch (err) {
+    if (err.maintenanceBody) return maintenance.sendBlocked(res, err.maintenanceBody);
+    throw err;
+  }
 });
 
 exports.resetPassword = catchAsync(async (req, res) => {
   try {
-    await svc.resetPassword(req.body);
+    await svc.resetPassword(req.body, { beforeConsume: assertNotInMaintenance(req) });
   } catch (err) {
+    if (err.maintenanceBody) return maintenance.sendBlocked(res, err.maintenanceBody);
     securityLog.record(req, { type: 'password_reset', outcome: 'failure', reason: reasonOf(err) });
     throw err;
   }

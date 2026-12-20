@@ -24,6 +24,9 @@ router.use('/maintenance-status', require('./maintenance.routes'));
 // Platform name, logo, favicon, maintenance + registration state: /v1/public/branding
 router.use('/branding', require('./branding.routes'));
 
+// Web & Mobile app version control config and update check: /v1/public/version-control
+router.use('/version-control', require('./versionControl.routes'));
+
 // Country / state / city lists for address forms: /v1/public/locations/{countries,states,cities}
 router.use('/locations', require('./location.routes'));
 

@@ -16,7 +16,7 @@ const TTL_MS = 30 * 1000;
 const MAINTENANCE_TTL_MS = Number(process.env.MAINTENANCE_CACHE_TTL_MS || 5000);
 
 const DEFAULTS = Object.freeze({
-  general: { platformName: 'DDdesk', tagline: 'Smart workspace for modern libraries', companyName: '', supportEmail: '', supportPhone: '', gstin: '', address: '' },
+  general: { platformName: 'DDdesk', tagline: 'Smart workspace for modern libraries', companyName: '', supportEmail: '', supportPhone: '', supportHours: '', gstin: '', address: '' },
   branding: { logoPath: null, faviconPath: null, primaryColor: '#1063e0' },
   urls: { frontendUrl: '', backendUrl: '' },
   onboarding: { registrationEnabled: true, autoApproveNewLibraries: false, defaultTrialDays: 14, defaultGraceDays: 7 },
@@ -32,27 +32,68 @@ const DEFAULTS = Object.freeze({
     events: { newRegistration: true, paymentFailed: true, subscriptionSuspended: true, securityAlert: true },
     securityAlertThreshold: 5,
   },
+  versionControl: {
+    web: {
+      enabled: false,
+      latestVersion: '0.1.0',
+      minVersion: '0.1.0',
+      forceUpdate: false,
+      message: 'A new version of DDdesk Web is available. Please refresh to continue.',
+    },
+    app: {
+      enabled: false,
+      android: {
+        latestVersion: '1.1',
+        minVersion: '1.0',
+        latestBuild: 2,
+        minBuild: 1,
+        forceUpdate: false,
+        storeUrl: '',
+        message: 'A new version of the DDdesk app is available. Please update to continue.',
+      },
+      ios: {
+        latestVersion: '1.1',
+        minVersion: '1.0',
+        latestBuild: 2,
+        minBuild: 1,
+        forceUpdate: false,
+        storeUrl: '',
+        message: 'A new version of the DDdesk app is available. Please update to continue.',
+      },
+    },
+  },
 });
 
-let cache = { value: JSON.parse(JSON.stringify(DEFAULTS)), at: 0, loaded: false };
+const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
-// merge stored over defaults, one level of sections deep (and nested `events`)
+const deepMerge = (base, incoming) => {
+  if (!isPlainObject(base)) return incoming !== undefined ? incoming : base;
+  const out = { ...base };
+  if (!isPlainObject(incoming)) return out;
+  for (const k of Object.keys(base)) {
+    if (incoming[k] === undefined) continue;
+    out[k] = isPlainObject(base[k]) && isPlainObject(incoming[k])
+      ? deepMerge(base[k], incoming[k])
+      : incoming[k];
+  }
+  return out;
+};
+
+// merge stored over defaults, preserving nested objects inside sections (e.g. alerts.events, versionControl.*)
 const merge = (storedValue) => {
-  const stored = storedValue && typeof storedValue === 'object' ? storedValue : {}; // null/undefined = nothing saved yet
+  const stored = isPlainObject(storedValue) ? storedValue : {}; // null/undefined = nothing saved yet
   const out = JSON.parse(JSON.stringify(DEFAULTS));
   for (const section of Object.keys(DEFAULTS)) {
-    const s = stored[section];
-    if (!s || typeof s !== 'object') continue;
-    for (const k of Object.keys(DEFAULTS[section])) {
-      if (s[k] === undefined) continue;
-      if (k === 'events' && typeof s[k] === 'object') out[section][k] = { ...DEFAULTS[section][k], ...s[k] };
-      else out[section][k] = s[k];
-    }
+    if (!isPlainObject(stored[section])) continue;
+    out[section] = deepMerge(out[section], stored[section]);
   }
   // the product is now just "DDdesk": a value saved under the old name follows the rename
   if (out.general.platformName === 'DDdesk.ai') out.general.platformName = 'DDdesk';
   return out;
 };
+
+const DEFAULT_CACHE_INIT = true;
+let cache = { value: JSON.parse(JSON.stringify(DEFAULTS)), at: 0, loaded: false };
 
 const load = async () => {
   const doc = await GlobalSetting.findOne({ key: KEY }).lean();
@@ -83,10 +124,10 @@ exports.getAll = async () => { await load(); return cache.value; };
 exports.updateSection = async (section, value) => {
   if (!Object.prototype.hasOwnProperty.call(DEFAULTS, section)) throw Object.assign(new Error('Unknown settings section'), { status: 400 });
   await load();
-  const next = { ...cache.value, [section]: { ...cache.value[section], ...value } };
+  const next = { ...cache.value, [section]: deepMerge(cache.value[section], value) };
   await GlobalSetting.findOneAndUpdate(
     { key: KEY },
-    { $set: { value: next, isPublic: false, description: 'Platform settings (general, branding, urls, onboarding, maintenance, alerts)' } },
+    { $set: { value: next, isPublic: false, description: 'Platform settings (general, branding, urls, onboarding, maintenance, alerts, versionControl)' } },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
   cache = { value: merge(next), at: Date.now(), loaded: true };
@@ -111,6 +152,7 @@ exports.publicBranding = async (req) => {
     tagline: s.general.tagline,
     supportEmail: s.general.supportEmail || null,
     supportPhone: s.general.supportPhone || null,
+    supportHours: s.general.supportHours || null,
     // Legal details printed on invoices
     companyName: s.general.companyName || null,
     gstin: s.general.gstin || null,
@@ -125,7 +167,13 @@ exports.publicBranding = async (req) => {
       const blocking = v.state === 'active' && v.global && !v.readOnly;
       return { enabled: blocking, message: blocking ? v.message : null, status: v };
     })(),
+    versionControl: s.versionControl,
   };
+};
+
+exports.publicVersionControl = async () => {
+  const s = await ensureFresh();
+  return s.versionControl;
 };
 
 // ---------------------------------------------------------------------------

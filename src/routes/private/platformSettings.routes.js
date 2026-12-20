@@ -25,13 +25,20 @@ router.use(requireSuperAdmin);
 const optText = (max) => z.string().trim().max(max);
 const optEmail = z.union([z.literal(''), z.string().trim().toLowerCase().email().max(120)]);
 const optUrl = z.union([z.literal(''), z.string().trim().max(200).refine((u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch (_) { return false; } }, 'Enter a full address like https://app.example.com')]);
-const phone = z.union([z.literal(''), z.string().trim().regex(/^(\+?91[\s-]?)?[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number')]);
+const singlePhoneRe = /^(\+?91[\s-]?)?[6-9]\d{9}$/;
+const phone = z.union([
+  z.literal(''),
+  z.string().trim().max(100).refine(
+    (v) => v.split(',').map((p) => p.trim()).filter(Boolean).every((p) => singlePhoneRe.test(p)),
+    'Enter valid 10-digit Indian mobile number(s), comma-separated for multiple'
+  ),
+]);
 const gstin = z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'Enter a valid 15-character GSTIN')]);
 
 const SECTIONS = {
   general: z.object({
     platformName: z.string().trim().min(2).max(60), tagline: optText(120), companyName: optText(120),
-    supportEmail: optEmail, supportPhone: phone, gstin, address: optText(300),
+    supportEmail: optEmail, supportPhone: phone, supportHours: optText(120), gstin, address: optText(300),
   }).partial(),
   branding: z.object({ primaryColor: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1063e0') }).partial(),
   urls: z.object({ frontendUrl: optUrl, backendUrl: optUrl }).partial(),
@@ -44,6 +51,36 @@ const SECTIONS = {
     superAdminEmails: z.array(z.string().trim().toLowerCase().email()).max(10),
     events: z.object({ newRegistration: z.boolean(), paymentFailed: z.boolean(), subscriptionSuspended: z.boolean(), securityAlert: z.boolean() }).partial(),
     securityAlertThreshold: z.coerce.number().int().min(3).max(100),
+  }).partial(),
+  versionControl: z.object({
+    web: z.object({
+      enabled: z.boolean(),
+      latestVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 0.1.0').max(24),
+      minVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 0.1.0').max(24),
+      forceUpdate: z.boolean(),
+      message: optText(240),
+    }).partial(),
+    app: z.object({
+      enabled: z.boolean(),
+      android: z.object({
+        latestVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 1.1').max(24),
+        minVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 1.0').max(24),
+        latestBuild: z.coerce.number().int().min(1).max(999999),
+        minBuild: z.coerce.number().int().min(1).max(999999),
+        forceUpdate: z.boolean(),
+        storeUrl: optUrl,
+        message: optText(240),
+      }).partial(),
+      ios: z.object({
+        latestVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 1.1').max(24),
+        minVersion: z.string().trim().regex(/^\d+(\.\d+){0,2}(-[0-9A-Za-z.-]+)?$/, 'Use a version like 1.0').max(24),
+        latestBuild: z.coerce.number().int().min(1).max(999999),
+        minBuild: z.coerce.number().int().min(1).max(999999),
+        forceUpdate: z.boolean(),
+        storeUrl: optUrl,
+        message: optText(240),
+      }).partial(),
+    }).partial(),
   }).partial(),
 };
 const sectionParams = z.object({ section: z.enum(Object.keys(SECTIONS)) });
@@ -77,7 +114,14 @@ router.put('/section/:section', catchAsync(async (req, res) => {
     throw new ApiError(400, `${issue.path.join('.') || section}: ${issue.message}`);
   }
   if (!Object.keys(parsed.data).length) throw new ApiError(400, 'Nothing to save');
-  if (section === 'general' && parsed.data.supportPhone) parsed.data.supportPhone = require('../../utils/mobile').normalizeMobile(parsed.data.supportPhone);
+  if (section === 'general' && parsed.data.supportPhone) {
+    const norm = require('../../utils/mobile').normalizeMobile;
+    parsed.data.supportPhone = parsed.data.supportPhone
+      .split(',')
+      .map((p) => norm(p.trim()))
+      .filter(Boolean)
+      .join(', ');
+  }
   const next = await settings.updateSection(section, parsed.data);
   await audit(req, `platform_settings.${section}`, 'GlobalSetting', null, { fields: Object.keys(parsed.data) });
   res.json({ success: true, message: 'Settings saved', data: next[section] });
