@@ -20,12 +20,11 @@ const PROVIDERS = {
 const env = () => process.env;
 const isProd = () => env().NODE_ENV === 'production';
 
-/** 'recaptcha' | 'turnstile' | 'hcaptcha' | 'pow' | 'off'. 'off' is honoured outside production only. */
+/** 'recaptcha' | 'turnstile' | 'hcaptcha' | 'pow' | 'off'. Disabled when unset, 'none', or 'off'. */
 const provider = () => {
     const p = String(env().HUMAN_CHECK_PROVIDER || '').trim().toLowerCase();
-    if (p === 'recaptcha' || p === 'turnstile' || p === 'hcaptcha') return p;
-    if (p === 'off' && !isProd()) return 'off';
-    return 'pow'; // 'none', unset, or 'off' in production
+    if (p === 'recaptcha' || p === 'turnstile' || p === 'hcaptcha' || p === 'pow') return p;
+    return 'off';
 };
 
 const powBits = () => {

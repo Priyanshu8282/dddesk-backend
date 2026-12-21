@@ -16,7 +16,19 @@ const denyRequired = (res) =>
         message: 'Please confirm you are human to continue.', humanCheck: humanCheck.publicConfig(),
     });
 
+const stripHumanFields = (req) => {
+    if (req.body && typeof req.body === 'object') {
+        delete req.body.humanToken;
+        delete req.body.hp_website;
+        delete req.body.fillMs;
+    }
+};
+
 const run = async (req, res, next, opts = {}) => {
+    if (humanCheck.provider() === 'off') {
+        stripHumanFields(req);
+        return next();
+    }
     // Native apps (X-Client-Platform: mobile) use the proof-of-work puzzle whatever web provider is configured.
     // This is a deliberate trade-off (weaker than a captcha); see SECURITY.md. Rate limits and lockouts still apply.
     const mobile = isMobileClient(req);
