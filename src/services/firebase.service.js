@@ -54,8 +54,8 @@ const stringifyData = (data = {}) =>
 const baseMessage = (title, body, data) => ({
     notification: { title, body },
     data: stringifyData(data),
-    android: { priority: 'high', notification: { sound: 'default', channelId: 'dddesk_alerts' } },
-    apns: { payload: { aps: { sound: 'default' } } }
+    android: { priority: 'high', notification: { sound: 'notification', channelId: 'dddesk_alerts' } },
+    apns: { payload: { aps: { sound: 'notification.mp3' } } }
 });
 
 // Remove tokens FCM reported as dead from every user that holds them
