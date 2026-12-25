@@ -9,7 +9,7 @@ const { r2, fiscalYearKey, computeProration, computeGst, GSTIN_RE } = src('utils
 const { isValidAadhaar, verhoeffCheckDigit, maskAadhaar, hashAadhaar } = src('utils/aadhaar');
 const { ageOn, isMinor, toBool, minorGuardianIssues } = src('utils/dpdp');
 const { normalizeMobile } = src('utils/mobile');
-const { planAllowsFeature, effectiveLimit, FEATURE_KEYS } = src('utils/features');
+const { planAllowsFeature, effectiveLimit, libraryLimit, limitErrorInfo, LIMIT_KEYS, FEATURE_KEYS } = src('utils/features');
 const escapeRegex = src('utils/escapeRegex');
 
 test('r2 rounds money to 2 decimals and treats junk as 0', () => {
@@ -128,6 +128,35 @@ test('entitlements: feature list and limits (0 = unlimited only for staff and br
   assert.equal(effectiveLimit({}, 'maxSeats'), null, 'missing means no limit');
   assert.equal(effectiveLimit(null, 'maxSeats'), null);
   assert.equal(effectiveLimit({ maxSeats: 5 }, 'notAKey'), null);
+});
+
+test('library plan limits: a missing value fails closed for students and seats, stays open for staff and branches', () => {
+  assert.equal(libraryLimit({ maxStudents: 250 }, 'maxStudents'), 250);
+  assert.equal(libraryLimit({ maxStudents: 0 }, 'maxStudents'), 0, 'students: 0 blocks every new student');
+  assert.equal(libraryLimit({}, 'maxStudents'), 100, 'old library without a stored value: free-tier students');
+  assert.equal(libraryLimit(null, 'maxSeats'), 50, 'old library without a stored value: free-tier seats');
+  assert.equal(libraryLimit({}, 'maxStaff'), null);
+  assert.equal(libraryLimit({ maxStaff: 0 }, 'maxStaff'), null, 'staff: 0 means unlimited');
+  assert.equal(libraryLimit({ maxStaff: 3 }, 'maxStaff'), 3);
+  assert.equal(libraryLimit({ maxBranches: 0 }, 'maxBranches'), null);
+  assert.equal(libraryLimit({ maxSeats: -5 }, 'maxSeats'), 0, 'a negative value never means unlimited');
+  assert.equal(libraryLimit({ maxSeats: 5 }, 'notAKey'), null);
+});
+
+test('plan limit errors: structured body, and wording both apps recognise', () => {
+  // the exact pattern in frontend/src/components/billing/PlanLimitModal.tsx and DDdesk-app/src/shared/api/client.ts
+  const CLIENT_RE = /(student|seat|staff|branch(?:es)?)\s+limit\s+reached(?:\s*\((\d+)\))?/i;
+  const expected = { maxStudents: ['student', 'students'], maxSeats: ['seat', 'seats'], maxStaff: ['staff', 'staff'], maxBranches: ['branch', 'branches'] };
+  for (const key of LIMIT_KEYS) {
+    const info = limitErrorInfo(key, 10, 10);
+    const m = info.message.match(CLIENT_RE);
+    assert.ok(m, `${key}: message must match the client pattern: ${info.message}`);
+    assert.equal(m[1].toLowerCase(), expected[key][0]);
+    assert.equal(m[2], '10', `${key}: the limit number is readable`);
+    assert.equal(info.errorCode, 'PLAN_LIMIT_REACHED');
+    assert.deepEqual(info.data, { resource: expected[key][1], limit: 10, used: 10 });
+  }
+  assert.match(limitErrorInfo('maxSeats', 50, 45, 10).message, /You have 45 seats and tried to add 10/);
 });
 
 test('escapeRegex neutralises search input used in $regex queries', () => {

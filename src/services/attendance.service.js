@@ -146,6 +146,7 @@ const assertEligible = (student, libraryId, library, { strictMembership = true }
     }
     const policy = plain(library).feePolicy || {};
     if (policy.blockAfterDue && student.paymentStatus === 'pending') {
+        if (strictMembership) throw new ApiError(403, 'Fees are due. Please clear your pending dues to continue.');
         warnings.push('Fees are due');
     }
     return warnings;
@@ -364,7 +365,9 @@ const verifyQR = (rawToken, libraryId) => {
     return decoded;
 };
 
-// Claim the code for this student. Returns false when the student already used this code.
+// Claim the code for this student and direction ('in' or 'out').
+// Returns false when the student already used this code for the same direction,
+// so a student can check in and then check out on the same QR window without a false error.
 const claimQR = async (payload, libraryId, studentId, direction) => {
     try {
         await AttendanceQR.updateOne(
@@ -374,14 +377,14 @@ const claimQR = async (payload, libraryId, studentId, direction) => {
         );
     } catch (e) { if (!duplicateKey(e)) throw e; }
     const res = await AttendanceQR.updateOne(
-        { nonce: payload.jti, 'scans.studentId': { $ne: studentId } },
+        { nonce: payload.jti, scans: { $not: { $elemMatch: { studentId, direction } } } },
         { $push: { scans: { studentId, direction, at: new Date() } } }
     );
     return res.modifiedCount === 1;
 };
 
-const releaseQR = (payload, studentId) =>
-    AttendanceQR.updateOne({ nonce: payload.jti }, { $pull: { scans: { studentId } } }).catch(() => {});
+const releaseQR = (payload, studentId, direction) =>
+    AttendanceQR.updateOne({ nonce: payload.jti }, { $pull: { scans: { studentId, direction } } }).catch(() => {});
 
 const notifyAttendance = (student, library, kind, session) => {
     if (!attendanceAlertsOn(library)) return;
@@ -426,13 +429,19 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
             // retry) and they scanned again while the same 60s code was still on screen. If reality already
             // matches what they were trying to do, report that success instead of a confusing "already used"
             // error; only a genuine duplicate attempt (state unchanged) is a real error.
-            const nowOpen = await findOpenSession(student._id, libraryId);
-            if (direction === 'in' && nowOpen) {
-                return { action: 'check-in', attendance: nowOpen, warnings };
-            }
-            if (direction === 'out' && !nowOpen) {
-                const lastClosed = await Attendance.findOne({ studentId: student._id, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 });
-                if (lastClosed) return { action: 'check-out', attendance: lastClosed, warnings };
+            // The claim itself is won first, then the attendance record is written right after (see below), so a
+            // near-simultaneous duplicate can land here before that first write has committed. Give it a short
+            // settle window instead of failing on that race.
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+                const nowOpen = await findOpenSession(student._id, libraryId);
+                if (direction === 'in' && nowOpen) {
+                    return { action: 'check-in', attendance: nowOpen, warnings };
+                }
+                if (direction === 'out' && !nowOpen) {
+                    const lastClosed = await Attendance.findOne({ studentId: student._id, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 });
+                    if (lastClosed) return { action: 'check-out', attendance: lastClosed, warnings };
+                }
+                if (attempt < 4) await new Promise((r) => setTimeout(r, 150));
             }
             throw new ApiError(409, 'You already used this QR code. Please scan the next one.');
         }
@@ -444,7 +453,7 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
         notifyAttendance(student, library, direction, session);
         return { action: direction === 'in' ? 'check-in' : 'check-out', attendance: session, warnings };
     } catch (e) {
-        if (payload) await releaseQR(payload, student._id);
+        if (payload) await releaseQR(payload, student._id, direction);
         throw e;
     }
 };

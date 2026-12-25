@@ -209,7 +209,7 @@ const releaseNoShowSeats = async (now = new Date()) => {
             .filter((s) => s.assignedAt && new Date(s.assignedAt) < todayStart);
         const candidates = seats.filter((s) => {
             const st = s.studentId;
-            if (!st || st.planStatus !== 'active' || st.status !== 'active') return false;
+            if (!st || st.status !== 'active' || st.planStatus === 'paused') return false;
             const since = new Date(Math.max(new Date(s.assignedAt).getTime(), st.planStartDate ? new Date(st.planStartDate).getTime() : 0));
             return since.getTime() + graceMs < now.getTime() && since < todayStart;
         });
@@ -225,10 +225,17 @@ const releaseNoShowSeats = async (now = new Date()) => {
             const since = new Date(Math.max(new Date(s.assignedAt).getTime(), s.studentId.planStartDate ? new Date(s.studentId.planStartDate).getTime() : 0));
             const last = lastMap.get(String(s.studentId._id));
             if (last && new Date(last) >= since) continue; // has attended since start
+            const unpaidOrInactive = s.studentId.planStatus !== 'active';
             try {
-                await seatService.releaseSeat(s._id, lib._id, null, { reason: 'No-show: auto released', action: 'auto_released', studentId: s.studentId._id });
+                await seatService.releaseSeat(
+                    s._id, lib._id, null,
+                    { reason: unpaidOrInactive ? 'Unpaid / no active plan: auto released' : 'No-show: auto released', action: 'auto_released', studentId: s.studentId._id }
+                );
                 released++;
-                await notifyMultipleStudents([s.studentId._id], 'Seat released', 'Your seat was released because you have not visited yet. Contact the library to get a seat again.', {}, 'plan_alert');
+                const msg = unpaidOrInactive
+                    ? 'Your seat was released because your membership fee was not paid. Contact the library after paying to get a seat again.'
+                    : 'Your seat was released because you have not visited yet. Contact the library to get a seat again.';
+                await notifyMultipleStudents([s.studentId._id], 'Seat released', msg, {}, 'plan_alert');
             } catch (e) { console.error('[cron] no-show release failed:', e.message); }
         }
     }

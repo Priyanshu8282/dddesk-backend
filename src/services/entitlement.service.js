@@ -9,15 +9,22 @@ const Seat = require('../models/seat.model');
 const Admin = require('../models/admin.model');
 const Branch = require('../models/branch.model');
 const ApiError = require('../utils/ApiError');
-const { LIMITS, planAllowsFeature, effectiveLimit } = require('../utils/features');
+const { LIMITS, planAllowsFeature, libraryLimit, limitErrorInfo } = require('../utils/features');
+
+const USAGE_COUNTERS = {
+    students: (libraryId) => Student.countDocuments({ libraryId, isDeleted: false }),
+    seats: (libraryId) => Seat.countDocuments({ libraryId, isDeleted: false }),
+    staff: (libraryId) => Admin.countDocuments({ libraryId, userType: 'staff', isDeleted: { $ne: true } }),
+    branches: (libraryId) => Branch.countDocuments({ libraryId, isDeleted: false })
+};
 
 /** Current usage counts used for every limit check */
 const getUsage = async (libraryId) => {
     const [students, seats, staff, branches] = await Promise.all([
-        Student.countDocuments({ libraryId, isDeleted: false }),
-        Seat.countDocuments({ libraryId, isDeleted: false }),
-        Admin.countDocuments({ libraryId, userType: 'staff', isDeleted: { $ne: true } }),
-        Branch.countDocuments({ libraryId, isDeleted: false })
+        USAGE_COUNTERS.students(libraryId),
+        USAGE_COUNTERS.seats(libraryId),
+        USAGE_COUNTERS.staff(libraryId),
+        USAGE_COUNTERS.branches(libraryId)
     ]);
     return { students, seats, staff, branches };
 };
@@ -30,7 +37,7 @@ const getEntitlements = async (libraryId, { library, plan } = {}) => {
     const usage = await getUsage(libraryId);
     const limits = {};
     for (const [key, cfg] of Object.entries(LIMITS)) {
-        limits[cfg.usage] = { used: usage[cfg.usage], limit: effectiveLimit(lib && lib.planLimits, key) };
+        limits[cfg.usage] = { used: usage[cfg.usage], limit: libraryLimit(lib && lib.planLimits, key) };
     }
     return { features: (p && p.features) || [], usage: limits };
 };
@@ -52,22 +59,65 @@ const assertFeature = async (libraryId, key) => {
     if (!planAllowsFeature(features, key)) throw new ApiError(403, featureMessage(key));
 };
 
-/**
- * Throws 403 if adding `adding` more of the resource would exceed the plan limit.
- * limitKey: maxStudents | maxSeats | maxStaff | maxBranches
- */
-const enforceLimit = async (limitKey, libraryId, adding = 1) => {
+/** A 403 ApiError carrying errorCode PLAN_LIMIT_REACHED and { resource, limit, used } for the apps */
+const limitError = (limitKey, limit, used, adding = 1) => {
+    const info = limitErrorInfo(limitKey, limit, used, adding);
+    const e = new ApiError(403, info.message);
+    e.errorCode = info.errorCode;
+    e.data = info.data;
+    return e;
+};
+
+const limitFor = async (limitKey, libraryId) => {
     const cfg = LIMITS[limitKey];
     if (!cfg) throw new Error(`Unknown limit: ${limitKey}`);
     const lib = await Library.findById(libraryId).select('planLimits').lean();
-    if (!lib) return;
-    const limit = effectiveLimit(lib.planLimits, limitKey);
-    if (limit === null) return;
-    const usage = await getUsage(libraryId);
-    if (usage[cfg.usage] + adding > limit) {
-        throw new ApiError(403, `Plan limit reached: your plan allows ${limit} ${cfg.label} (currently ${usage[cfg.usage]}). Upgrade your plan to add more.`);
-    }
-    return { limit, used: usage[cfg.usage] };
+    if (!lib) throw new ApiError(404, 'Library not found');
+    return { cfg, limit: libraryLimit(lib.planLimits, limitKey) };
 };
 
-module.exports = { getUsage, getEntitlements, assertFeature, enforceLimit, loadPlanFeatures };
+/**
+ * Throws 403 if adding `adding` more of the resource would exceed the plan limit.
+ * limitKey: maxStudents | maxSeats | maxStaff | maxBranches. Returns { limit, used } (limit null = unlimited).
+ */
+const enforceLimit = async (limitKey, libraryId, adding = 1) => {
+    const { cfg, limit } = await limitFor(limitKey, libraryId);
+    if (limit === null) return { limit: null, used: null };
+    const used = await USAGE_COUNTERS[cfg.usage](libraryId);
+    if (used + adding > limit) throw limitError(limitKey, limit, used, adding);
+    return { limit, used };
+};
+
+/** How many more of the resource the plan allows: { limit, used, remaining } (remaining null = unlimited) */
+const remainingCapacity = async (limitKey, libraryId) => {
+    const { cfg, limit } = await limitFor(limitKey, libraryId);
+    if (limit === null) return { limit: null, used: null, remaining: null };
+    const used = await USAGE_COUNTERS[cfg.usage](libraryId);
+    return { limit, used, remaining: Math.max(0, limit - used) };
+};
+
+/**
+ * Call right after inserting: enforceLimit is count-then-insert, so two requests at the same moment can both pass it.
+ * Throws the limit error when the library is now over its limit; the caller undoes its insert first (see withinLimit).
+ */
+const assertNotOverLimit = async (limitKey, libraryId) => {
+    const { cfg, limit } = await limitFor(limitKey, libraryId);
+    if (limit === null) return;
+    const used = await USAGE_COUNTERS[cfg.usage](libraryId);
+    if (used > limit) throw limitError(limitKey, limit, used - 1);
+};
+
+/**
+ * Re-checks the limit after an insert and runs `undo` before rethrowing when it was overshot.
+ * Concurrent overshoots all undo themselves, so the library never ends above its limit.
+ */
+const withinLimit = async (limitKey, libraryId, undo) => {
+    try {
+        await assertNotOverLimit(limitKey, libraryId);
+    } catch (e) {
+        await undo();
+        throw e;
+    }
+};
+
+module.exports = { getUsage, getEntitlements, assertFeature, enforceLimit, remainingCapacity, assertNotOverLimit, withinLimit, limitError, loadPlanFeatures };

@@ -647,6 +647,8 @@ const recordPayment = async ({
     const remainingDue = await refreshStudentPaymentStatus(libraryId, studentId);
     // A renewal the student started in the app is activated as soon as its bill is fully paid (online or at the desk)
     await require('./selfRenewal.service').activatePaid(libraryId, studentId).catch((e) => console.error('self-renewal activation:', e.message));
+    // A plan the library assigned (waiting for payment) starts as soon as it is paid, not only when staff mark it paid
+    await require('./student.service').activatePendingIfPaid(libraryId, studentId, method);
     auditEvent(req, libraryId, studentId, 'payment.collect', 'PaymentTransaction', txn._id, {
         studentId, amount: amt, method, receiptNumber: txn.receiptNumber, allocations: plan.map((p) => ({ paymentId: p.paymentId, amount: p.amount })), source
     });

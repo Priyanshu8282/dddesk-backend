@@ -210,7 +210,7 @@ const completeRegistration = async ({ token, body, ip, issueSession }) => {
             plan = await PlatformPlan.findOne({ _id: claimed.planId, isActive: true, isDeleted: false });
             if (!plan) throw coded(409, 'PLAN_UNAVAILABLE', 'The selected plan is no longer available. Please choose another plan.');
         } else {
-            plan = await PlatformPlan.findOne({ isDefault: true, isActive: true, isDeleted: false });
+            plan = await require('./platformPlan.service').findDefaultPlan();
         }
 
         const consent = { terms: true, privacy: true, marketing: !!body.consent.marketing, version: await require('./legal.service').consentVersion(PRIVACY_POLICY_VERSION), at: new Date(), ip: ip || null };

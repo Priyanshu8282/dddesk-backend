@@ -89,6 +89,12 @@ exports.update = async (req, id) => {
   return { plan, propagated };
 };
 
+exports.findDefaultPlan = async () => {
+  const explicit = await PlatformPlan.findOne({ isDefault: true, isActive: true, isDeleted: false });
+  if (explicit) return explicit;
+  return PlatformPlan.findOne({ isActive: true, isDeleted: false }).sort({ monthlyPrice: 1, sortOrder: 1, createdAt: 1 });
+};
+
 exports.archive = async (req, id) => {
   const inUse = await Library.countDocuments({ subscriptionPlanId: id, isDeleted: false, status: { $in: ['active', 'pending', 'suspended'] } });
   if (inUse > 0) throw err(`Plan is assigned to ${inUse} librar${inUse === 1 ? 'y' : 'ies'}. Move them to another plan first, or deactivate the plan instead.`, 400);

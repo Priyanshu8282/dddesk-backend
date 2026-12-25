@@ -119,17 +119,20 @@ exports.createBranch = async (libraryId, body) => {
   assertTimes(fields.openingTime || '06:00 AM', fields.closingTime || '11:00 PM');
   const managerId = await assertManager(body.managerId, libraryId);
   const existing = await Branch.countDocuments({ libraryId, isDeleted: false });
+  const ent = require('./entitlement.service');
   if (existing >= 1) {
     // Second and later branches are a plan entitlement (feature 'multiBranch' + maxBranches limit)
-    const ent = require('./entitlement.service');
     await ent.assertFeature(libraryId, 'multiBranch');
     await ent.enforceLimit('maxBranches', libraryId, 1);
   }
-  return Branch.create({
+  const branch = await Branch.create({
     ...fields, libraryId, managerId,
     maxStudents: fields.maxStudents || 0, maxSeats: fields.maxSeats || 0,
     isMain: existing === 0,
   });
+  // count-then-insert: undo when a concurrent request pushed the library over its plan limit (the main branch is always allowed)
+  if (existing >= 1) await ent.withinLimit('maxBranches', libraryId, () => Branch.deleteOne({ _id: branch._id, libraryId }));
+  return branch;
 };
 
 /**

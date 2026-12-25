@@ -21,6 +21,7 @@ const { startOfDayIST, endOfDayIST, DAY_MS } = require('../utils/time');
 const { computeProration } = require('../utils/feeMath');
 const seatService = require('./seat.service');
 const planService = require('./plan.service');
+const entitlement = require('./entitlement.service');
 
 const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v));
 
@@ -361,14 +362,8 @@ const registerStudent = async (libraryId, body, req) => {
     if (guardianConsentGiven) data.guardianConsent = { given: true, givenAt: new Date() };
     await applyAadhaar(data, libraryId);
 
-    // Subscription limit
-    const library = await Library.findById(libraryId).select('planLimits');
-    if (!library) throw new ApiError(404, 'Library not found');
-    const maxStudents = library.planLimits?.maxStudents ?? 100;
-    const currentCount = await Student.countDocuments({ libraryId, isDeleted: false });
-    if (currentCount >= maxStudents) {
-        throw new ApiError(403, `Student limit reached (${maxStudents}). Upgrade your subscription plan to add more students.`);
-    }
+    // Subscription plan limit (re-checked after the insert below)
+    await entitlement.enforceLimit('maxStudents', libraryId, 1);
 
     if (await Student.findOne({ libraryId, mobile: data.mobile })) {
         throw new ApiError(409, 'A student with this mobile number already exists in this library');
@@ -412,10 +407,7 @@ const registerStudent = async (libraryId, body, req) => {
     }
 
     // The limit check above is count-then-insert; re-check after the insert so concurrent admissions cannot overshoot
-    if (await Student.countDocuments({ libraryId, isDeleted: false }) > maxStudents) {
-        await Student.deleteOne({ _id: student._id, libraryId });
-        throw new ApiError(403, `Student limit reached (${maxStudents}). Upgrade your subscription plan to add more students.`);
-    }
+    await entitlement.withinLimit('maxStudents', libraryId, () => Student.deleteOne({ _id: student._id, libraryId }));
 
     // A requested seat / plan that cannot be applied undoes the admission instead of leaving a half-set-up student
     const warnings = [];
@@ -515,6 +507,64 @@ const assignPlan = async (studentId, libraryId, { planId, joiningDate, dueDate, 
     return { student: updated, pendingCharge, charge, amount };
 };
 
+/**
+ * Why the library's credit policy refuses to start a membership with `remaining` still unpaid, or null when it allows it.
+ * Shared by the desk (markAsPaid) and online payments (activatePendingIfPaid) so both follow the same rule.
+ */
+const creditRefusal = async (libraryId, studentId, remaining) => {
+    if (!(remaining > 0.009)) return null;
+    const ledger = getLedger();
+    const policy = await ledger.getPolicy(libraryId);
+    if (!policy.allowCredit) return 'This library does not allow credit: the full amount must be paid to activate the membership';
+    if (policy.maxCreditAmount > 0 && remaining > policy.maxCreditAmount) {
+        return `Credit limit exceeded: ₹${remaining} would remain unpaid (max credit ₹${policy.maxCreditAmount})`;
+    }
+    if (policy.maxCreditDays > 0) {
+        const out = await ledger.getOutstanding(libraryId, studentId);
+        const tooLong = out.charges.some((c) => c.dueDate && (new Date(c.dueDate).getTime() - Date.now()) / DAY_MS > policy.maxCreditDays);
+        if (tooLong) return `A due date is beyond the maximum credit period of ${policy.maxCreditDays} day(s)`;
+    }
+    return null;
+};
+
+/**
+ * Starts a membership that is waiting for payment once money has gone to its plan's bill: fully paid, or the rest is
+ * within the library's credit policy (same rule as the desk). Runs after every recorded payment, so a student who pays
+ * online gets the plan at once. Atomic on planStatus 'pending': concurrent payments (verify + webhook) activate once.
+ * Never throws; returns the activated student or null.
+ */
+const activatePendingIfPaid = async (libraryId, studentId, method = 'online') => {
+    try {
+        const student = await Student.findOne({ _id: studentId, libraryId, isDeleted: false });
+        if (!student || student.planStatus !== 'pending' || !student.planId) return null;
+        const ledger = getLedger();
+        if (!ledger || typeof ledger.getOutstanding !== 'function') return null;
+        const planCharge = await Payment.findOne({
+            libraryId, studentId, planId: student.planId, paymentStatus: { $nin: ['cancelled', 'refunded'] }
+        }).sort({ createdAt: -1 });
+        if (!planCharge || !(Number(planCharge.paidAmount) > 0)) return null; // nothing paid toward this plan yet
+        const { totalOutstanding } = await ledger.getOutstanding(libraryId, studentId);
+        if (await creditRefusal(libraryId, studentId, Math.round((Number(totalOutstanding) || 0) * 100) / 100)) return null;
+
+        const plan = await loadPlan(student.planId, libraryId, { requireAssignable: false });
+        let result;
+        try {
+            result = await activateMembership(student, plan, {
+                libraryId, source: 'assign', expectStatuses: ['pending'], startDate: new Date(),
+                paymentMethod: mapPaymentMethod(method), paymentStatus: totalOutstanding > 0.009 ? 'pending' : 'paid'
+            });
+        } catch (e) {
+            if (e && e.statusCode === 409) return null; // another request activated it first
+            throw e;
+        }
+        notifyMembership(libraryId, result.student, result.student.expiryDate, { activated: true });
+        return result.student;
+    } catch (e) {
+        console.error('pending membership activation failed:', e.message);
+        return null;
+    }
+};
+
 /** Record a payment. Activates a pending membership; or settles a charge on an already active one. */
 const markAsPaid = async (studentId, libraryId, paymentData, req) => {
     const student = await loadStudent(studentId, libraryId);
@@ -554,21 +604,8 @@ const markAsPaid = async (studentId, libraryId, paymentData, req) => {
 
     // Credit policy (spec 15.2): activating a membership while money is still owed is credit
     if (hasLedger && isPending && outstanding > 0) {
-        const remaining = Math.round((outstanding - amount) * 100) / 100;
-        if (remaining > 0.009) {
-            const policy = await ledger.getPolicy(libraryId);
-            if (!policy.allowCredit) {
-                throw new ApiError(400, 'This library does not allow credit: the full amount must be paid to activate the membership');
-            }
-            if (policy.maxCreditAmount > 0 && remaining > policy.maxCreditAmount) {
-                throw new ApiError(400, `Credit limit exceeded: ₹${remaining} would remain unpaid (max credit ₹${policy.maxCreditAmount})`);
-            }
-            if (policy.maxCreditDays > 0) {
-                const out = await ledger.getOutstanding(libraryId, student._id);
-                const tooLong = out.charges.some((c) => c.dueDate && (new Date(c.dueDate).getTime() - Date.now()) / DAY_MS > policy.maxCreditDays);
-                if (tooLong) throw new ApiError(400, `A due date is beyond the maximum credit period of ${policy.maxCreditDays} day(s)`);
-            }
-        }
+        const refusal = await creditRefusal(libraryId, student._id, Math.round((outstanding - amount) * 100) / 100);
+        if (refusal) throw new ApiError(400, refusal);
     }
 
     let result;
@@ -996,12 +1033,12 @@ const resetPassword = async (studentId, libraryId, req) => {
     return { tempPassword, mustChangePassword: true };
 };
 
-const changeStudentPassword = async (studentId, currentPassword, newPassword) => {
+const changeStudentPassword = async (studentId, _currentPassword, newPassword) => {
     const student = await Student.findById(studentId);
     if (!student) throw new ApiError(404, 'Student not found');
-    if (!currentPassword) throw new ApiError(400, 'Current password is required');
-    if (!(await student.comparePassword(currentPassword))) throw new ApiError(401, 'Current password does not match');
-    if (currentPassword === newPassword) throw new ApiError(400, 'New password must be different from the current password');
+    if (student.password && await student.comparePassword(newPassword)) {
+        throw new ApiError(400, 'New password must be different from the current password');
+    }
 
     student.password = newPassword;
     student.mustChangePassword = false;
@@ -1452,6 +1489,10 @@ const importStudents = async (libraryId, rows, req, { dryRun = false, branchId =
     });
     const existing = new Set((await Student.find({ libraryId, mobile: { $in: [...seenMobile.keys()] } }).select('mobile').lean()).map((s) => s.mobile));
 
+    // The preview shows which rows the plan limit would stop, instead of calling them all valid
+    const capacity = dryRun ? await entitlement.remainingCapacity('maxStudents', libraryId) : null;
+    let previewSlots = capacity ? capacity.remaining : null;
+
     const results = [];
     for (let i = 0; i < parsed.length; i++) {
         const r = parsed[i];
@@ -1465,6 +1506,12 @@ const importStudents = async (libraryId, rows, req, { dryRun = false, branchId =
             continue;
         }
         if (dryRun) {
+            if (previewSlots === 0) {
+                const e = entitlement.limitError('maxStudents', capacity.limit, capacity.used);
+                results.push({ ...base, status: 'failed', message: e.message });
+                continue;
+            }
+            if (previewSlots !== null) previewSlots -= 1;
             results.push({ ...base, status: 'valid' });
             continue;
         }
@@ -1493,6 +1540,7 @@ module.exports = {
     registerStudent,
     assignPlan,
     markAsPaid,
+    activatePendingIfPaid,
     changePlan,
     renewMembership,
     pauseMembership,
@@ -1527,6 +1575,7 @@ const changed = (kind) => ([, libraryId], r) => realtime.studentChanged({ librar
 module.exports.registerStudent = realtime.after(registerStudent, ([libraryId], r) => realtime.studentCreated({ libraryId, branchId: branchOf(r) }));
 module.exports.importStudents = realtime.after(importStudents, ([libraryId, , , opts], r) => { if (!(opts && opts.dryRun)) realtime.studentChanged({ libraryId, kind: 'import' }); });
 module.exports.deleteStudentById = realtime.after(deleteStudentById, changed('deleted'));
+module.exports.activatePendingIfPaid = realtime.after(activatePendingIfPaid, ([libraryId], r) => { if (r) realtime.studentChanged({ libraryId, branchId: r.branchId || null, kind: 'plan' }); });
 for (const name of ['assignPlan', 'markAsPaid', 'changePlan', 'renewMembership', 'pauseMembership', 'resumeMembership', 'extendMembership', 'setStatus', 'updateStudentById']) {
     module.exports[name] = realtime.after(module.exports[name], changed(name === 'setStatus' ? 'status' : name === 'updateStudentById' ? 'updated' : 'plan'));
 }

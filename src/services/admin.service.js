@@ -9,6 +9,7 @@ const escapeRegex = require('../utils/escapeRegex');
 const audit   = require('../utils/audit');
 const { normalizeMobile } = require('../utils/mobile');
 const { tenantId } = require('../middlewares/access.middleware');
+const entitlement = require('./entitlement.service');
 
 const err = (message, status = 400) => Object.assign(new Error(message), { status });
 const idOf = (v) => String(v && v._id ? v._id : v);
@@ -134,14 +135,8 @@ exports.createStaff = async (req) => {
   if (!emailIsPlaceholder && await Admin.findOne({ email })) throw err('Email already exists', 400);
   await assertMobileFree(normalizeMobile(body.mobile));
 
-  // Plan limit (spec 12 / platform plan maxStaff)
-  const maxStaff = library.planLimits?.maxStaff;
-  if (typeof maxStaff === 'number' && maxStaff > 0) {
-    const current = await Admin.countDocuments({ libraryId: tenant, userType: 'staff', isDeleted: false });
-    if (current >= maxStaff) {
-      throw err(`Staff limit reached for your plan (${maxStaff}). Upgrade your plan to add more staff.`, 403);
-    }
-  }
+  // Plan limit (spec 12 / platform plan maxStaff; re-checked after the insert below)
+  await entitlement.enforceLimit('maxStaff', tenant, 1);
 
   const roleId = body.roleId || (await defaultStaffRole(tenant))._id;
   const role = await resolveAssignableRole(req, roleId, tenant);
@@ -162,6 +157,9 @@ exports.createStaff = async (req) => {
     profileImage: pf ? normPath(pf.path) : '',
     createdBy: req.user._id,
   }).catch((e) => { if (e && e.code === 11000) throw err('Email already exists', 400); throw e; });
+
+  // count-then-insert: undo when a concurrent request pushed the library over its plan limit
+  await entitlement.withinLimit('maxStaff', tenant, () => Admin.deleteOne({ _id: staff._id, libraryId: tenant }));
 
   await audit(req, 'staff.create', 'Admin', staff._id, { email: emailIsPlaceholder ? null : email, roleId: role._id, roleName: role.name, branchIds });
   return Admin.findById(staff._id).populate('roleId', 'name').populate('branchIds', 'name');
@@ -193,17 +191,18 @@ exports.createLibraryWithAdmin = async (input, files, requestingUser) => {
   if (ph.length) photos = ph.map((f) => normPath(f.path));
 
   const bySuper = !!requestingUser && requestingUser.userType === 'superadmin';
+  const resolvedPlan = input.subscriptionPlan || await require('./platformPlan.service').findDefaultPlan();
 
   const library = new Library({
     name: input.name, ownerName: input.ownerName, mobile,
     alternativeMobileNumber: input.alternativeMobileNumber, email: emailIsPlaceholder ? undefined : email,
     roleId: adminRole._id,
-    ...(input.subscriptionPlan ? {
-      subscriptionPlanId: input.subscriptionPlan._id, subscriptionPlan: input.subscriptionPlan.name,
+    ...(resolvedPlan ? {
+      subscriptionPlanId: resolvedPlan._id, subscriptionPlan: resolvedPlan.name,
       billingCycle: input.billingCycle === 'annual' ? 'annual' : 'monthly',
       planLimits: {
-        maxStudents: input.subscriptionPlan.maxStudents, maxSeats: input.subscriptionPlan.maxSeats,
-        maxStaff: input.subscriptionPlan.maxStaff, maxBranches: input.subscriptionPlan.maxBranches || 0,
+        maxStudents: resolvedPlan.maxStudents, maxSeats: resolvedPlan.maxSeats,
+        maxStaff: resolvedPlan.maxStaff, maxBranches: resolvedPlan.maxBranches || 0,
       },
     } : {}),
     ...(input.registrationConsent ? { registrationConsent: input.registrationConsent } : {}),

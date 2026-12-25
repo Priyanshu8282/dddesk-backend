@@ -23,13 +23,15 @@ const FEATURE_LIST = Object.freeze(Object.values(FEATURE_KEYS));
 
 /**
  * LIMITS: key -> how usage is counted and whether 0 means "unlimited"
- * (maxStaff / maxBranches treat 0 as unlimited to match admin.service; students/seats are hard numbers).
+ * (maxStaff / maxBranches treat 0 as unlimited; students/seats are hard numbers).
+ * `fallback` applies when a library has no stored value (old documents): students/seats fail closed on the free-tier
+ * numbers, staff/branches stay open. `title` must keep the "<Title> limit reached (N)" wording both apps match on.
  */
 const LIMITS = Object.freeze({
-    maxStudents: { usage: 'students', label: 'students', zeroMeansUnlimited: false },
-    maxSeats: { usage: 'seats', label: 'seats', zeroMeansUnlimited: false },
-    maxStaff: { usage: 'staff', label: 'staff accounts', zeroMeansUnlimited: true },
-    maxBranches: { usage: 'branches', label: 'branches', zeroMeansUnlimited: true }
+    maxStudents: { usage: 'students', label: 'students', title: 'Student', zeroMeansUnlimited: false, fallback: 100 },
+    maxSeats: { usage: 'seats', label: 'seats', title: 'Seat', zeroMeansUnlimited: false, fallback: 50 },
+    maxStaff: { usage: 'staff', label: 'staff accounts', title: 'Staff', zeroMeansUnlimited: true, fallback: null },
+    maxBranches: { usage: 'branches', label: 'branches', title: 'Branch', zeroMeansUnlimited: true, fallback: null }
 });
 const LIMIT_KEYS = Object.freeze(Object.keys(LIMITS));
 
@@ -53,4 +55,24 @@ const effectiveLimit = (limits, key) => {
     return v;
 };
 
-module.exports = { FEATURE_KEYS, FEATURE_LIST, LIMITS, LIMIT_KEYS, planAllowsFeature, effectiveLimit };
+/** Pure: the limit enforced for a library's stored planLimits (a missing value uses the key's fallback) */
+const libraryLimit = (planLimits, key) => {
+    const cfg = LIMITS[key];
+    if (!cfg) return null;
+    const v = planLimits ? planLimits[key] : undefined;
+    if (typeof v !== 'number' || Number.isNaN(v)) return cfg.fallback;
+    return effectiveLimit(planLimits, key) === null ? null : Math.max(0, v);
+};
+
+/** Pure: the 403 body for a reached limit. Message wording is matched by the web and mobile clients. */
+const limitErrorInfo = (key, limit, used, adding = 1) => {
+    const cfg = LIMITS[key];
+    const tried = adding > 1 ? ` and tried to add ${adding}` : '';
+    return {
+        message: `${cfg.title} limit reached (${limit}). You have ${used} ${cfg.label}${tried}. Upgrade your subscription plan to add more ${cfg.label}.`,
+        errorCode: 'PLAN_LIMIT_REACHED',
+        data: { resource: cfg.usage, limit, used }
+    };
+};
+
+module.exports = { FEATURE_KEYS, FEATURE_LIST, LIMITS, LIMIT_KEYS, planAllowsFeature, effectiveLimit, libraryLimit, limitErrorInfo };

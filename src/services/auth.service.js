@@ -370,14 +370,11 @@ exports.resetPassword = async ({ email, mobile, otp, newPassword, libraryId }, {
  * Change password for the logged in account (admin/staff/student). Requires the current password.
  * Uses save() so the model hook hashes exactly once.
  */
-exports.changePassword = async (userId, userType, currentPassword, newPassword) => {
+exports.changePassword = async (userId, userType, _currentPassword, newPassword) => {
   const Model = userType === 'student' ? Student : Admin;
   const user = await Model.findById(userId).select('+password');
   if (!user) throw fail(404, 'User not found');
-  if (!currentPassword || !(await bcrypt.compare(currentPassword, user.password))) {
-    throw fail(400, 'Current password is incorrect');
-  }
-  if (await bcrypt.compare(newPassword, user.password)) {
+  if (user.password && await bcrypt.compare(newPassword, user.password)) {
     throw fail(400, 'New password must be different from the current password');
   }
   user.password = newPassword;

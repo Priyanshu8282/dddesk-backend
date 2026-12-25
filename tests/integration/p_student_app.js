@@ -196,4 +196,40 @@ module.exports = (H) => {
     ok(await api('POST', P('/logout-all'), { token }), 'logout-all');
     expectStatus(await GET('/students/me'), 401, 'the old token no longer works');
   });
+
+  test('146 a plan the library assigned starts the moment the student pays online (no re-login)', async () => {
+    const owner = ctx.tokens.owner;
+    const mobile = '9811100777';
+    const created = await api('POST', P('/students/create-student'), { token: owner, body: { name: 'Online Payer', mobile, password: 'Stud#12345', consentGiven: true, branchId: ctx.ids.branchA } });
+    ok(created, 'create student');
+    const sid = (data(created).student || data(created))._id;
+    ok(await api('POST', P(`/students/assign-plan/${sid}`), { token: owner, body: { planId: ctx.ids.plan } }), 'assign plan (waits for payment)');
+
+    const l = await api('POST', U('/login'), { headers: { 'x-client-platform': 'mobile' }, body: { userRole: 'STUDENT', identifier: mobile, password: 'Stud#12345', libraryId: ctx.ids.library } });
+    ok(l, 'student login');
+    const st = l.body.token;
+    const me = (t) => api('GET', P('/students/me'), { token: t });
+    assert.equal(data(await me(st)).planStatus, 'pending', 'before paying, the plan waits for payment');
+
+    const order = await api('POST', P('/payments/razorpay/create-order'), { token: st, body: {} });
+    ok(order, 'order');
+    const orderId = data(order).orderId;
+    const paymentId = 'pay_online_activation_1';
+    const signature = require('node:crypto').createHmac('sha256', 'rzp_secret_dummy_value').update(`${orderId}|${paymentId}`).digest('hex');
+    const verify = { razorpayOrderId: orderId, razorpayPaymentId: paymentId, razorpaySignature: signature };
+    ok(await api('POST', P('/payments/razorpay/verify'), { token: st, body: verify }), 'verify');
+
+    // same token, very next request: the plan is live (this used to stay "pending" until staff marked it paid)
+    const after = data(await me(st));
+    assert.equal(after.planStatus, 'active', 'plan is active right after the online payment');
+    assert.ok(after.expiryDate, 'the membership has an end date');
+    const dash = data(await api('GET', P('/students/dashboard'), { token: st }));
+    assert.equal(dash.metrics.planStatus, 'active', 'the Home screen sees it too');
+
+    // the app retrying verify (or the webhook arriving too) never starts a second membership
+    ok(await api('POST', P('/payments/razorpay/verify'), { token: st, body: verify }), 'verify replay');
+    const live = await L.state.mongoose.connection.db.collection('membershiphistories')
+      .countDocuments({ studentId: new (L.state.mongoose.Types.ObjectId)(sid), status: 'active' });
+    assert.equal(live, 1, 'exactly one active membership');
+  });
 };

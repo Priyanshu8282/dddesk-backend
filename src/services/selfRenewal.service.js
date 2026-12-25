@@ -175,9 +175,15 @@ const cancel = async (studentId, libraryId) => {
     return { cancelled: true };
 };
 
-/** Recovery job: activate paid renewals that were missed, drop unpaid ones older than 2 days. */
+/** Recovery job: activate paid renewals and paid pending plans that were missed, drop unpaid renewals older than 2 days. */
 const sweep = async (now = new Date()) => {
-    const activated = await activatePaid(null, null);
+    let activated = await activatePaid(null, null);
+    const stuckPending = await Student.find({ isDeleted: false, planStatus: 'pending', paymentStatus: 'paid', planId: { $ne: null } })
+        .select('_id libraryId').limit(200).lean();
+    for (const s of stuckPending) {
+        const res = await student().activatePendingIfPaid(s.libraryId, s._id, 'online').catch(() => null);
+        if (res) activated += 1;
+    }
     const stale = await Payment.find({
         'pendingActivation.kind': 'renewal', paymentStatus: { $in: ['credit', 'overdue'] }, paidAmount: { $lte: 0 },
         'pendingActivation.requestedAt': { $lt: new Date(now.getTime() - STALE_AFTER_MS) },

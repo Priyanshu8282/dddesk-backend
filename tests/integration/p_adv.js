@@ -28,23 +28,42 @@ module.exports = (H) => {
     const over = await mk(9);
     assert.ok(over.status >= 400, 'beyond the limit: ' + msg(over));
     assert.match(over.text, /limit|plan|upgrade/i, 'message explains the plan limit: ' + over.text.slice(0, 200));
+    assert.equal(over.status, 403, 'plan limit is a 403: ' + msg(over));
+    assert.equal(over.body.errorCode, 'PLAN_LIMIT_REACHED', 'apps can recognise the limit without parsing text');
+    assert.equal(over.body.data && over.body.data.resource, 'students');
+    assert.equal(over.body.data && over.body.data.limit, 2);
+    assert.match(over.body.message, /^Student limit reached \(2\)/, 'wording the web and app popups match on');
+    // the import preview flags rows the limit would stop instead of calling them valid
+    const preview = await api('POST', P('/students/import'), { token: T('owner2'), body: { dryRun: true, rows: [{ name: 'Preview One', mobile: '9811110901' }, { name: 'Preview Two', mobile: '9811110902' }] } });
+    ok(preview, 'import preview');
+    const previewRows = data(preview) || [];
+    assert.ok(previewRows.length === 2 && previewRows.every((r) => r.status === 'failed' && /Student limit reached/.test(r.message)), 'preview at the limit: ' + JSON.stringify(previewRows));
     // staff limit
     const s1 = await api('POST', P('/admins'), { token: T('owner2'), body: staffBody('L2 Staff 1', 51, (await col('roles').findOne({ libraryId: Oid(ctx.ids.library2), name: 'Receptionist' }))._id.toString(), []) });
     console.log('first staff in lib2 ->', s1.status);
-    const s2 = await api('POST', P('/admins'), { token: T('owner2'), body: staffBody('L2 Staff 2', 52, (await col('roles').findOne({ libraryId: Oid(ctx.ids.library2), name: 'Receptionist' }))._id.toString(), []) });
+    const recRole = (await col('roles').findOne({ libraryId: Oid(ctx.ids.library2), name: 'Receptionist' }))._id.toString();
+    // parallel creates: the count-then-insert check alone could let several through; the post-insert re-check undoes them
+    const staffTries = await Promise.all([52, 53, 54, 55].map((n) => api('POST', P('/admins'), { token: T('owner2'), body: staffBody(`L2 Staff ${n}`, n, recRole, []) })));
     const staffCount = await col('admins').countDocuments({ libraryId: Oid(ctx.ids.library2), userType: 'staff', isDeleted: { $ne: true } });
-    console.log('STAFF LIMIT: maxStaff=1, staff in db =', staffCount, 'second create ->', s2.status);
-    assert.ok(staffCount <= 1, 'maxStaff=1 enforced');
+    console.log('STAFF LIMIT: maxStaff=1, staff in db =', staffCount, 'parallel creates ->', staffTries.map((r) => r.status).join(','));
+    assert.ok(staffCount <= 1, `maxStaff=1 must hold under parallel creates (db has ${staffCount})`);
+    const staffRefused = staffTries.find((r) => r.status === 403);
+    assert.ok(staffRefused, 'at least one parallel staff create is refused');
+    assert.equal(staffRefused.body.errorCode, 'PLAN_LIMIT_REACHED');
+    assert.match(staffRefused.body.message, /^Staff limit reached \(1\)/);
     // seats + branches
     const seats = await api('POST', P('/seats/bulk'), { token: T('owner2'), body: { prefix: 'X-', count: 10 } });
     const seatCount = await col('seats').countDocuments({ libraryId: Oid(ctx.ids.library2), isDeleted: { $ne: true } });
     console.log('SEAT LIMIT: maxSeats=3, seats in db =', seatCount, 'bulk ->', seats.status);
     assert.ok(seatCount <= 3, 'maxSeats=3 enforced');
+    if (seats.status === 403) assert.equal(seats.body.errorCode, 'PLAN_LIMIT_REACHED', 'bulk seat limit is structured too');
     const b1 = await api('POST', P('/branches'), { token: T('owner2'), body: { name: 'L2 Main' } });
-    const b2 = await api('POST', P('/branches'), { token: T('owner2'), body: { name: 'L2 Second' } });
+    const brTries = await Promise.all(['L2 Second', 'L2 Third', 'L2 Fourth'].map((name) => api('POST', P('/branches'), { token: T('owner2'), body: { name } })));
     const brCount = await col('branches').countDocuments({ libraryId: Oid(ctx.ids.library2), isDeleted: { $ne: true } });
-    console.log('BRANCH LIMIT: maxBranches=1, branches in db =', brCount, b1.status, b2.status);
-    assert.ok(brCount <= 1 || b2.status >= 400, 'maxBranches=1 enforced');
+    console.log('BRANCH LIMIT: maxBranches=1, branches in db =', brCount, b1.status, brTries.map((r) => r.status).join(','));
+    assert.ok(brCount <= 1, `maxBranches=1 must hold under parallel creates (db has ${brCount})`);
+    const brRefused = brTries.find((r) => r.status === 403);
+    assert.ok(brRefused && /^Branch limit reached \(1\)/.test(brRefused.body.message), 'branch limit wording the apps match on: ' + (brRefused && brRefused.text));
     ok(await api('PATCH', P(`/super/libraries/${ctx.ids.library2}/plan`), { token: T('super'), body: { planId: ctx.ids.platformPlan } }), 'restore');
   });
 

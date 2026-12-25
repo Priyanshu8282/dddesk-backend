@@ -8,6 +8,7 @@ const SeatHistory = require('../models/seatHistory.model');
 const ApiError = require('../utils/ApiError');
 const pick = require('../utils/pick');
 const { FULL_DAY, shiftOf, overlaps, availabilityOf } = require('../utils/seatShift');
+const entitlement = require('./entitlement.service');
 
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
 const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v));
@@ -168,14 +169,8 @@ const duplicateSeatError = (e, num) => {
 // Limits
 // ---------------------------------------------------------------------------
 const checkSeatLimit = async (libraryId, requestingCount = 1) => {
-    const library = await Library.findById(libraryId).select('planLimits');
-    if (!library) return;
-    const maxSeats = library.planLimits?.maxSeats ?? 50;
-    const currentCount = await Seat.countDocuments({ libraryId, isDeleted: false });
-    if (currentCount + requestingCount > maxSeats) {
-        throw new ApiError(403, `Seat limit reached (${maxSeats}). Upgrade your subscription plan to add more seats.`);
-    }
-    return maxSeats;
+    const { limit } = await entitlement.enforceLimit('maxSeats', libraryId, requestingCount);
+    return limit;
 };
 
 // ---------------------------------------------------------------------------
@@ -191,17 +186,18 @@ const createSeat = async (libraryId, data, createdBy, branchId = null) => {
     await checkSeatLimit(libraryId, 1);
     const doc = { ...pick(data, SEAT_CREATE_FIELDS), status: normaliseCreateStatus(data.status), libraryId, createdBy, branchId: branchId || null };
     if (data.blockedReason) doc.blockedReason = data.blockedReason;
+    let seat;
     try {
-        return await Seat.create(doc);
+        seat = await Seat.create(doc);
     } catch (e) {
         throw duplicateSeatError(e, doc.seatNumber);
     }
+    // count-then-insert: undo when a concurrent request pushed the library over its plan limit
+    await entitlement.withinLimit('maxSeats', libraryId, () => Seat.deleteOne({ _id: seat._id, libraryId }));
+    return seat;
 };
 
 const bulkCreateSeats = async (libraryId, seats, createdBy, branchId = null) => {
-    const library = await Library.findById(libraryId).select('planLimits');
-    const maxSeats = library?.planLimits?.maxSeats ?? 50;
-
     // Drop duplicates inside the payload itself
     const seen = new Set();
     const payloadDuplicates = [];
@@ -218,10 +214,7 @@ const bulkCreateSeats = async (libraryId, seats, createdBy, branchId = null) => 
     const existingSet = new Set(existing.map(e => e.seatNumber));
     const toInsert = unique.filter(u => !existingSet.has(u.seatNumber));
 
-    const currentCount = await Seat.countDocuments({ libraryId, isDeleted: false });
-    if (currentCount + toInsert.length > maxSeats) {
-        throw new ApiError(403, `Seat limit reached (${maxSeats}). You have ${currentCount} seats and tried to add ${toInsert.length}. Upgrade your subscription plan to add more seats.`);
-    }
+    if (toInsert.length) await checkSeatLimit(libraryId, toInsert.length);
 
     let created = [];
     const failed = [];
@@ -234,10 +227,9 @@ const bulkCreateSeats = async (libraryId, seats, createdBy, branchId = null) => 
             (e.writeErrors || []).forEach(we => failed.push(we.err?.op?.seatNumber || we.errmsg || 'unknown'));
         }
         // Re-check the limit after insert (concurrent bulk calls); roll back this batch if exceeded
-        const after = await Seat.countDocuments({ libraryId, isDeleted: false });
-        if (after > maxSeats && created.length) {
-            await Seat.deleteMany({ _id: { $in: created.map(c => c._id) }, studentId: null });
-            throw new ApiError(403, `Seat limit reached (${maxSeats}). Bulk creation was rolled back.`);
+        if (created.length) {
+            await entitlement.withinLimit('maxSeats', libraryId,
+                () => Seat.deleteMany({ _id: { $in: created.map(c => c._id) }, libraryId, studentId: null }));
         }
     }
 
@@ -561,6 +553,13 @@ const assignSeat = async (seatId, studentId, libraryId, actor = null, { plan = n
     if (!seatDoc) throw new ApiError(404, 'Seat not found');
     if (seatDoc.status === 'occupied' && holds(seatDoc, student._id)) return seatDoc; // idempotent
     await assertPlanEligible(student, seatDoc, libraryId);
+    // On manual allotment (not initial admission), honour the library's feePolicy.blockAfterDue setting
+    if (!plan && (student.paymentStatus === 'pending' || student.planStatus === 'expired')) {
+        const lib = await Library.findById(libraryId).select('feePolicy').lean();
+        if (lib?.feePolicy?.blockAfterDue) {
+            throw new ApiError(400, 'Cannot assign a seat while fees are due or membership is expired. Please clear pending dues first.');
+        }
+    }
 
     const me = await myShift(student, plan);
     const seat = await takeSeat(seatId, libraryId, student._id, me);
