@@ -63,8 +63,15 @@ module.exports = (H) => {
     const scan = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
     if (scan.status === 200) {
       assert.ok(['check-in', 'check-out'].includes(data(scan).action) && isStr(data(scan).attendance._id) && Array.isArray(data(scan).warnings || []), 'result fields the scan screen reads');
+      // scanning again right away (same code, double detection, app retry) confirms the first scan: no flip, no error
       const again = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
-      expectStatus(again, 409, 'the same QR window cannot be used twice');
+      expectStatus(again, 200, 'a repeat scan is answered, not refused');
+      assert.equal(data(again).action, data(scan).action, 'a repeat scan does not flip in/out');
+      assert.equal(data(again).repeat, true, 'the app is told it was a repeat');
+      assert.equal(String(data(again).attendance._id), String(data(scan).attendance._id), 'same attendance record');
+      const third = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
+      expectStatus(third, 200, 'a third scan is still answered, never "already used"');
+      assert.equal(data(third).action, data(scan).action);
     } else {
       // this test student may have no active membership: the app then shows the server's reason
       assert.ok([400, 403, 409].includes(scan.status) && isStr(scan.body.message), 'a clear reason is returned: ' + msg(scan));

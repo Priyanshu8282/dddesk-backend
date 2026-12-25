@@ -31,14 +31,14 @@ const scanQR = catchAsync(async (req, res) => {
   const result = await attendanceService.studentScan({
     student: req.user, library: req.library, token: req.body.token, source: 'qr'
   });
-  ApiResponse.ok(res, result, result.action === 'check-in' ? 'Checked in successfully' : 'Checked out successfully');
+  ApiResponse.ok(res, result, result.message || (result.action === 'check-in' ? 'Checked in successfully' : 'Checked out successfully'));
 });
 
 const selfCheck = catchAsync(async (req, res) => {
   const result = await attendanceService.studentScan({
     student: req.user, library: req.library, token: req.body.token, action: req.body.action, source: 'self'
   });
-  ApiResponse.ok(res, result, result.action === 'check-in' ? 'Checked in successfully' : 'Checked out successfully');
+  ApiResponse.ok(res, result, result.message || (result.action === 'check-in' ? 'Checked in successfully' : 'Checked out successfully'));
 });
 
 // ─── Student: own history + percentage ───────────────────────────────────────

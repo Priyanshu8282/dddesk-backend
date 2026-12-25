@@ -63,11 +63,28 @@ const wantsBrowserPush = (n) => {
     if (!d.length) return true;
     return d.some((x) => x.channel === 'push' && x.status !== 'opted_out');
 };
+// Data keys that tell the web panel which page a notification is about (keep in sync with LINK_KEYS in
+// frontend/src/lib/notificationLink.ts, which resolves /notification/open links to that page).
+const LINK_KEYS = ['screen', 'type', 'studentId', 'complaintId', 'enquiryId', 'reviewId', 'claimId', 'transactionId', 'ticketId', 'libraryId'];
+const openLink = (n) => {
+    const d = n.data || {};
+    if (typeof d.url === 'string' && d.url.startsWith('/') && !d.url.startsWith('//')) return d.url;
+    const q = new URLSearchParams();
+    if (n.type) q.set('t', String(n.type));
+    if (n.event) q.set('e', String(n.event));
+    if (n.title) q.set('ti', String(n.title).slice(0, 80));
+    for (const k of LINK_KEYS) {
+        const v = d[k];
+        if (v !== undefined && v !== null && v !== '' && typeof v !== 'object') q.set(k, String(v).slice(0, 64));
+    }
+    return `/notification/open?${q.toString()}`;
+};
+
 const pushToBrowsers = (docs) => {
     try {
         const groups = new Map();
         (docs || []).filter(wantsBrowserPush).forEach((n) => {
-            const url = n.data && typeof n.data.url === 'string' && n.data.url.startsWith('/') ? n.data.url : '/dashboard/notifications';
+            const url = openLink(n);
             const k = `${n.title}\u0000${n.message}\u0000${url}`;
             if (!groups.has(k)) groups.set(k, { title: n.title, body: n.message, url, type: n.type, list: [] });
             groups.get(k).list.push({ id: n.recipientId, type: n.recipientType });

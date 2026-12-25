@@ -61,6 +61,8 @@ Plan.findOne = (q) => {
     return Object.assign(Promise.resolve(p), { lean: async () => p });
 };
 Student.findOne = async () => ({ ...student });
+// the sweep also looks for paid-but-still-pending memberships; none in these tests
+Student.find = () => ({ select: () => ({ limit: () => ({ lean: async () => [] }) }) });
 Payment.findOne = (q) => {
     const found = charges.filter((c) => matchCharge(c, q)).sort((a, b) => b.createdAt - a.createdAt)[0];
     return Object.assign(Promise.resolve(asDoc(found)), { sort: () => Promise.resolve(asDoc(found)) });

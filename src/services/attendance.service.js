@@ -383,6 +383,20 @@ const claimQR = async (payload, libraryId, studentId, direction) => {
     return res.modifiedCount === 1;
 };
 
+// A scan this soon after the student's last check-in/out is a repeat, not a new action (see studentScan)
+const REPEAT_SCAN_MS = 2 * MIN;
+
+/** The last check-in/out of the student when it happened within REPEAT_SCAN_MS, as a scan result; otherwise null. */
+const recentScanResult = async (studentId, libraryId, open, now = Date.now()) => {
+    if (open) {
+        if (now - new Date(open.checkIn).getTime() >= REPEAT_SCAN_MS) return null;
+        return { action: 'check-in', attendance: open, repeat: true, message: 'You are already checked in. Scan again later to check out.' };
+    }
+    const last = await Attendance.findOne({ studentId, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 });
+    if (!last || now - new Date(last.checkOut).getTime() >= REPEAT_SCAN_MS) return null;
+    return { action: 'check-out', attendance: last, repeat: true, message: 'You are already checked out.' };
+};
+
 const releaseQR = (payload, studentId, direction) =>
     AttendanceQR.updateOne({ nonce: payload.jti }, { $pull: { scans: { studentId, direction } } }).catch(() => {});
 
@@ -413,6 +427,15 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
     else if (!rules.allowSelfCheckWithoutQR) throw new ApiError(400, 'Please scan the library QR code to continue');
 
     const open = await findOpenSession(student._id, libraryId);
+
+    // A repeat scan right after the last one (scanning the same code again, a double detection, the app retrying after a
+    // slow answer) confirms what already happened instead of flipping the student in/out or failing with "already used".
+    // An explicit action ('in' / 'out') is always honoured.
+    if (!action) {
+        const repeat = await recentScanResult(student._id, libraryId, open);
+        if (repeat) return { ...repeat, warnings: assertEligible(student, libraryId, library, { strictMembership: false }) };
+    }
+
     const direction = open ? 'out' : 'in';
     // Inactive students are rejected before the code is claimed. Check-in needs an active plan; check-out never does:
     // a plan that ran out while the student was inside must not lock them in.
@@ -424,26 +447,14 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
     if (payload) {
         const claimed = await claimQR(payload, libraryId, student._id, direction);
         if (!claimed) {
-            // This student already claimed this exact QR window. Usually that means their first scan DID go
-            // through (checked in / checked out) but the response never reached the phone (slow network, app
-            // retry) and they scanned again while the same 60s code was still on screen. If reality already
-            // matches what they were trying to do, report that success instead of a confusing "already used"
-            // error; only a genuine duplicate attempt (state unchanged) is a real error.
-            // The claim itself is won first, then the attendance record is written right after (see below), so a
-            // near-simultaneous duplicate can land here before that first write has committed. Give it a short
-            // settle window instead of failing on that race.
-            for (let attempt = 0; attempt < 5; attempt += 1) {
-                const nowOpen = await findOpenSession(student._id, libraryId);
-                if (direction === 'in' && nowOpen) {
-                    return { action: 'check-in', attendance: nowOpen, warnings };
-                }
-                if (direction === 'out' && !nowOpen) {
-                    const lastClosed = await Attendance.findOne({ studentId: student._id, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 });
-                    if (lastClosed) return { action: 'check-out', attendance: lastClosed, warnings };
-                }
-                if (attempt < 4) await new Promise((r) => setTimeout(r, 150));
+            // Another request of this student with this code and direction is in flight right now (two detections at
+            // once). It is doing the work: wait for it and answer with its result instead of an error.
+            for (let attempt = 0; attempt < 8; attempt += 1) {
+                const done = await recentScanResult(student._id, libraryId, await findOpenSession(student._id, libraryId));
+                if (done && done.action === (direction === 'in' ? 'check-in' : 'check-out')) return { ...done, warnings };
+                await new Promise((r) => setTimeout(r, 150));
             }
-            throw new ApiError(409, 'You already used this QR code. Please scan the next one.');
+            throw new ApiError(409, 'Your scan is still being recorded. Please wait a moment and scan again.');
         }
     }
     try {
