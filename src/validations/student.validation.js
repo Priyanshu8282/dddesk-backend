@@ -178,6 +178,9 @@ const renew = z.object({
 });
 
 // Student portal: self-service profile edit (only these fields; never plan/status/library)
+// The student's own switch for the daily study message
+const dailyMessages = z.object({ body: z.object({ enabled: z.boolean() }) });
+
 const updateMyProfile = z.object({
     body: z.object({
         name: z.string().trim().min(2).max(100).optional(),
@@ -288,6 +291,7 @@ module.exports = {
     changePlan,
     renew,
     updateMyProfile,
+    dailyMessages,
     renewRequest,
     pauseMembership,
     resumeMembership,

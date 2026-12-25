@@ -15,7 +15,7 @@ const scope = (req) => {
 const ok = (res, data, message) => res.status(200).json({ success: true, message, data });
 
 exports.queryAssistant = catchAsync(async (req, res) => {
-    const result = await aiService.processQuery(scope(req), req.user._id, req.body.prompt);
+    const result = await aiService.processQuery(scope(req), req.user._id, req.body.prompt, req);
     ok(res, result, 'AI response generated successfully');
 });
 
@@ -39,7 +39,7 @@ exports.clearChatHistory = catchAsync(async (req, res) => {
 // Explicit confirmation of a previously proposed action (nothing runs without this call)
 exports.confirmAction = catchAsync(async (req, res) => {
     const L = scope(req);
-    const result = await aiService.confirmAction(L, req.user._id, req.body.token, req);
+    const result = await aiService.confirmAction(L, req.user._id, req.body.token, req, { studentId: req.body.studentId, method: req.body.method });
     audit(req, `ai.action.${result.type.toLowerCase()}`, 'AiChat', result.chatId, result.result);
     ok(res, result, 'Action completed');
 });

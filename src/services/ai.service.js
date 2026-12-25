@@ -353,6 +353,11 @@ const ACTIONS = {
             }
             return { requested: rows.length, sent, skippedRecentlyReminded: rows.filter((r) => cooled.has(String(r._id))).length, skippedInactive: rows.filter((r) => !ok.has(String(r._id))).length };
         }
+    },
+    // "Rahul ki 800 fee cash me add kar do" (aiVoice.service): the confirm call picks the student and may change the method
+    COLLECT_FEE: {
+        permissionHint: 'fees.collect',
+        execute: (L, req, chat, opts) => require('./aiVoice.service').executeCollect(L, req, chat, opts)
     }
 };
 
@@ -386,7 +391,7 @@ const proposeAction = async (L, adminId, prompt, type, intent) => {
     };
 };
 
-exports.confirmAction = async (L, adminId, token, req) => {
+exports.confirmAction = async (L, adminId, token, req, opts = {}) => {
     const now = new Date();
     const chat = await AiChat.findOneAndUpdate(
         { libraryId: L, adminId, 'pendingAction.tokenHash': hash(String(token)), 'pendingAction.status': 'proposed', 'pendingAction.expiresAt': { $gt: now } },
@@ -396,7 +401,7 @@ exports.confirmAction = async (L, adminId, token, req) => {
     if (!chat) throw new ApiError(400, 'This action is invalid, expired or was already used. Ask the assistant again to prepare it.');
     const action = ACTIONS[chat.pendingAction.type];
     try {
-        const result = await action.execute(L, req);
+        const result = await action.execute(L, req, chat, opts);
         chat.pendingAction.status = 'executed';
         chat.pendingAction.executedAt = new Date();
         chat.pendingAction.result = result;
@@ -404,6 +409,11 @@ exports.confirmAction = async (L, adminId, token, req) => {
         await chat.save();
         return { type: chat.pendingAction.type, status: 'executed', result, chatId: chat._id };
     } catch (e) {
+        // a fixable problem (wrong student picked, amount above the dues, no access): the card stays usable
+        if (e instanceof ApiError && e.statusCode < 500) {
+            await AiChat.updateOne({ _id: chat._id, 'pendingAction.status': 'confirmed' }, { $set: { 'pendingAction.status': 'proposed' } }).catch(() => {});
+            throw e;
+        }
         chat.pendingAction.status = 'failed';
         chat.pendingAction.result = { error: e.message };
         chat.markModified('pendingAction');
@@ -424,7 +434,10 @@ exports.cancelAction = async (L, adminId, token) => {
 exports.actionPermissionHint = (type) => ACTIONS[type]?.permissionHint;
 
 /* --------------------------------------------------------------- main entry */
-exports.processQuery = async (L, adminId, prompt) => {
+exports.processQuery = async (L, adminId, prompt, req) => {
+    // spoken owner commands first: record a fee (confirm card), today's attendance, seat status
+    const voice = await require('./aiVoice.service').handle(L, adminId, req, prompt);
+    if (voice) return voice;
     const intent = detectIntent(prompt);
     if (intent === 'ACTION_SEND_FEE_REMINDERS') return proposeAction(L, adminId, prompt, 'SEND_FEE_REMINDERS', intent);
 
@@ -491,7 +504,10 @@ exports.getQuickPrompts = () => [
     { label: 'Why did collection change?', prompt: 'Why did my collection change this week?' },
     { label: 'Open complaints', prompt: 'How many complaints are pending?' },
     { label: 'Send fee reminders', prompt: 'Send fee reminders to overdue students' },
-    { label: 'Daily insights', prompt: 'Give me today\'s business insights and action plan' }
+    { label: 'Daily insights', prompt: 'Give me today\'s business insights and action plan' },
+    { label: 'Record a fee', prompt: 'Rahul ki 800 fee cash me add kar do' },
+    { label: 'Who came today', prompt: 'Aaj kitne students aaye?' },
+    { label: 'Is a seat free', prompt: 'Seat A-12 khali hai kya?' }
 ];
 
 exports.getChatHistory = async (L, adminId, limit = 20) =>

@@ -96,6 +96,9 @@ const studentSchema = new mongoose.Schema({
     failedLogins: { type: Number, default: 0, select: false },
     lockUntil: { type: Date, select: false },
     fcmTokens: [{ type: String }],
+    // Daily study message (engagement.service.js): the student's own switch, and the IST day it was last sent
+    dailyMessages: { type: Boolean, default: true },
+    lastDailyMessageOn: { type: String },
 
     joiningDate: { type: Date, default: Date.now },
     expiryDate: { type: Date }, // Membership expiry

@@ -328,6 +328,18 @@ const initCronJobs = () => {
         });
     }, TZ);
 
+    // 08:00-09:50 IST every 10 minutes: the daily study message, each student in their own slot (engagement.service).
+    // The 09:50 run also catches up anyone whose slot was missed (server restart): a student is never sent twice a day.
+    cron.schedule('*/10 8-9 * * *', () => {
+        const ist = slot();
+        const n = (Number(ist.slice(11, 13)) - 8) * 6 + Math.floor(Number(ist.slice(14, 16)) / 10);
+        if (n < 0 || n > 11) return undefined;
+        return withLock(`daily-messages:${ist.slice(0, 10)}:${n}`, 9 * MIN, async () => {
+            const r = await require('./engagement.service').sendDailyMessages({ slot: n === 11 ? null : n });
+            if (r.sent || r.failed) console.log(`[cron] daily study messages slot ${n}: sent ${r.sent}, failed ${r.failed}`);
+        });
+    }, TZ);
+
     // Attendance: close forgotten sessions every 30 min, mark absentees near day end (IST)
     cron.schedule('*/30 * * * *', () => {
         const bucket = Math.floor(Date.now() / (30 * MIN));

@@ -61,17 +61,28 @@ module.exports = (H) => {
     const qrText = data(qr).qrText;
     assert.match(qrText, /^DDDESK-ATT:/, 'the QR text starts with the prefix the app looks for');
     const scan = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
-    if (scan.status === 200) {
+    if (scan.status === 200 && data(scan).action === 'confirm-check-in') {
+      // already checked out earlier today: the app asks before checking in again (nothing is recorded yet)
+      assert.equal(data(scan).needsConfirmation, true);
+      assert.ok(isStr(data(scan).message), 'the question the app shows');
+      const again = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
+      expectStatus(again, 200, 'scanning again is answered, never "already used"');
+      assert.equal(data(again).action, 'confirm-check-in', 'still asks, does not check in on its own');
+    } else if (scan.status === 200) {
       assert.ok(['check-in', 'check-out'].includes(data(scan).action) && isStr(data(scan).attendance._id) && Array.isArray(data(scan).warnings || []), 'result fields the scan screen reads');
-      // scanning again right away (same code, double detection, app retry) confirms the first scan: no flip, no error
       const again = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
       expectStatus(again, 200, 'a repeat scan is answered, not refused');
-      assert.equal(data(again).action, data(scan).action, 'a repeat scan does not flip in/out');
-      assert.equal(data(again).repeat, true, 'the app is told it was a repeat');
-      assert.equal(String(data(again).attendance._id), String(data(scan).attendance._id), 'same attendance record');
-      const third = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
-      expectStatus(third, 200, 'a third scan is still answered, never "already used"');
-      assert.equal(data(third).action, data(scan).action);
+      if (data(scan).action === 'check-in') {
+        // scanning again right away (same code, double detection, app retry) confirms the check-in: no flip, no error
+        assert.equal(data(again).action, 'check-in', 'a repeat scan does not check the student out');
+        assert.equal(data(again).repeat, true, 'the app is told it was a repeat');
+        assert.equal(String(data(again).attendance._id), String(data(scan).attendance._id), 'same attendance record');
+        const third = await api('POST', P('/attendance/scan-qr'), { token, body: { token: qrText } });
+        expectStatus(third, 200, 'a third scan is still answered, never "already used"');
+        assert.equal(data(third).action, 'check-in');
+      } else {
+        assert.equal(data(again).action, 'confirm-check-in', 'after checking out, a new check-in needs confirming');
+      }
     } else {
       // this test student may have no active membership: the app then shows the server's reason
       assert.ok([400, 403, 409].includes(scan.status) && isStr(scan.body.message), 'a clear reason is returned: ' + msg(scan));
@@ -217,6 +228,193 @@ module.exports = (H) => {
     assert.ok('seat' in c && 'validTill' in c && 'branch' in c && 'emergency' in c, 'card fields');
     if (c.emergency) assert.match(c.emergency.mobile, /^\d{10}$/, 'emergency mobile is 10 digits');
     if (c.plan && c.plan.shift) assert.doesNotMatch(c.plan.shift, / - /, 'shift written like the printed card');
+  });
+
+  test('147 daily study message: once a day, and both the student and the library can switch it off', async () => {
+    const path = require('node:path');
+    const engagement = require(path.join(__dirname, '..', '..', 'src', 'services', 'engagement.service'));
+    const db = L.state.mongoose.connection.db;
+    const Oid = (v) => new (L.state.mongoose.Types.ObjectId)(v);
+    const mobile = '9811100888';
+    const created = await api('POST', P('/students/create-student'), { token: ctx.tokens.owner, body: { name: 'Daily Dev', mobile, password: 'Stud#12345', consentGiven: true, branchId: ctx.ids.branchA } });
+    ok(created, 'create student');
+    const sid = Oid((data(created).student || data(created))._id);
+    // an active member with a phone registered for pushes
+    await db.collection('students').updateOne({ _id: sid }, { $set: { planStatus: 'active', status: 'active', fcmTokens: ['fcm-daily-test-token-1234567890'] } });
+    const doc = () => db.collection('students').findOne({ _id: sid });
+
+    const first = await engagement.sendDailyMessages({ slot: null });
+    const today = engagement.istDay();
+    assert.equal((await doc()).lastDailyMessageOn, today, 'today is claimed for this student');
+    assert.ok(first.considered >= 1, JSON.stringify(first));
+    const again = await engagement.sendDailyMessages({ slot: null });
+    assert.equal((await db.collection('students').countDocuments({ _id: sid, lastDailyMessageOn: today })), 1);
+    assert.equal(again.sent, 0, 'never twice a day');
+
+    // the student switches it off (and it shows on the profile)
+    const l = await api('POST', U('/login'), { headers: { 'x-client-platform': 'mobile' }, body: { userRole: 'STUDENT', identifier: mobile, password: 'Stud#12345', libraryId: ctx.ids.library } });
+    ok(l, 'login');
+    const off = await api('PUT', P('/students/me/daily-messages'), { token: l.body.token, body: { enabled: false } });
+    ok(off, 'switch off');
+    assert.equal(data(await api('GET', P('/students/me'), { token: l.body.token })).dailyMessages, false, 'profile shows it off');
+    expectStatus(await api('PUT', P('/students/me/daily-messages'), { token: l.body.token, body: { enabled: 'yes' } }), 400, 'boolean only');
+    await db.collection('students').updateOne({ _id: sid }, { $unset: { lastDailyMessageOn: '' } });
+    await engagement.sendDailyMessages({ slot: null });
+    assert.equal((await doc()).lastDailyMessageOn, undefined, 'a student who switched it off gets nothing');
+
+    // back on, but the library turns daily messages off
+    ok(await api('PUT', P('/students/me/daily-messages'), { token: l.body.token, body: { enabled: true } }), 'switch on');
+    const libId = Oid(ctx.ids.library);
+    await db.collection('libraries').updateOne({ _id: libId }, { $set: { 'notificationPrefs.dailyMotivation': false } });
+    await engagement.sendDailyMessages({ slot: null });
+    assert.equal((await doc()).lastDailyMessageOn, undefined, 'nothing while the library has it off');
+    await db.collection('libraries').updateOne({ _id: libId }, { $unset: { 'notificationPrefs.dailyMotivation': '' } });
+
+    // super admin: festival dates and the platform switch
+    const SECTION = P('/super/platform-settings/section/engagement');
+    const saved = await api('PUT', SECTION, { token: ctx.tokens.super, body: { festivals: [{ date: '2027-10-29', name: 'Diwali', message: 'Shubh Deepawali, {name}! 🪔' }] } });
+    ok(saved, 'save festivals');
+    assert.equal(data(saved).festivals[0].name, 'Diwali');
+    expectStatus(await api('PUT', SECTION, { token: ctx.tokens.super, body: { festivals: [{ date: '29/10/2027', name: 'Diwali' }] } }), 400, 'a bad date is refused');
+    expectStatus(await api('PUT', SECTION, { token: ctx.tokens.owner, body: { dailyMessages: false } }), 403, 'only the super admin');
+    ok(await api('PUT', SECTION, { token: ctx.tokens.super, body: { dailyMessages: false } }), 'platform switch off');
+    await db.collection('students').updateOne({ _id: sid }, { $unset: { lastDailyMessageOn: '' } });
+    const stopped = await engagement.sendDailyMessages({ slot: null });
+    assert.equal(stopped.disabled, true, 'nothing is sent while the platform switch is off');
+    ok(await api('PUT', SECTION, { token: ctx.tokens.super, body: { dailyMessages: true } }), 'platform switch back on');
+  });
+
+  test('148 voice assistant: Hinglish fee entry with a 1-tap confirm, attendance and seat answers', async () => {
+    const owner = ctx.tokens.owner;
+    const db = L.state.mongoose.connection.db;
+    const ask = (prompt) => api('POST', P('/ai/query'), { token: owner, body: { prompt } });
+    const confirm = (body) => api('POST', P('/ai/confirm'), { token: owner, body });
+    const mk = async (name, mobile) => {
+      const c = await api('POST', P('/students/create-student'), { token: owner, body: { name, mobile, password: 'Stud#12345', consentGiven: true, branchId: ctx.ids.branchA } });
+      ok(c, 'create ' + name);
+      const id = (data(c).student || data(c))._id;
+      ok(await api('POST', P(`/students/assign-plan/${id}`), { token: owner, body: { planId: ctx.ids.plan } }), 'plan for ' + name);
+      return id;
+    };
+    const kumar = await mk('Voicey Kumar', '9811100991');
+    const txns = () => db.collection('paymenttransactions').countDocuments({ studentId: new (L.state.mongoose.Types.ObjectId)(kumar), status: 'success' });
+
+    // 1. proposal only: nothing is written before Confirm
+    const p1 = await ask('Voicey ki 800 fee cash me add kar do');
+    ok(p1, 'propose');
+    const a1 = data(p1);
+    assert.equal(a1.requiresConfirmation, true, msg(p1));
+    assert.equal(a1.proposedAction.type, 'COLLECT_FEE');
+    assert.equal(a1.proposedAction.preview.amount, 800);
+    assert.equal(a1.proposedAction.preview.method, 'cash');
+    assert.equal(a1.proposedAction.preview.students.length, 1);
+    assert.equal(a1.proposedAction.preview.students[0].due, 1000);
+    assert.match(a1.reply, /Voicey Kumar/);
+    assert.equal(await txns(), 0, 'nothing recorded before confirming');
+
+    // 2. one tap: recorded with a receipt; the same card cannot be used twice
+    const c1 = await confirm({ token: a1.proposedAction.token });
+    ok(c1, 'confirm');
+    assert.equal(data(c1).result.amount, 800);
+    assert.equal(data(c1).result.outstandingAfter, 200);
+    assert.ok(data(c1).result.receiptNumber, 'a receipt number');
+    assert.equal(await txns(), 1);
+    expectStatus(await confirm({ token: a1.proposedAction.token }), 400, 'a confirmed card is spent');
+
+    // 3. more than the dues: no card, a corrected command to tap instead
+    const p2 = data(await ask('Voicey Kumar ki 500 fee upi se add karo'));
+    assert.equal(p2.requiresConfirmation, false);
+    assert.match(p2.reply, /200/);
+    assert.match(p2.suggestedActions[0], /200/);
+
+    // 4. two students with the name: pick one on the card; a missing pick keeps the card usable
+    const singh = await mk('Voicey Singh', '9811100992');
+    const p3 = data(await ask('Voicey ki 100 fee cash me add kar do'));
+    assert.equal(p3.proposedAction.preview.students.length, 2, JSON.stringify(p3.proposedAction?.preview));
+    expectStatus(await confirm({ token: p3.proposedAction.token }), 400, 'which student?');
+    expectStatus(await confirm({ token: p3.proposedAction.token, studentId: '000000000000000000000000' }), 400, 'not one of the proposed students');
+    const c3 = await confirm({ token: p3.proposedAction.token, studentId: singh, method: 'upi' });
+    ok(c3, 'confirm after picking');
+    assert.equal(data(c3).result.studentName, 'Voicey Singh');
+    assert.equal(data(c3).result.method, 'upi');
+
+    // 5. today's attendance and seat questions
+    const att = data(await ask('Aaj kitne students aaye?'));
+    assert.equal(att.structuredData.kind, 'attendance');
+    assert.ok(Number.isInteger(att.structuredData.came) && Number.isInteger(att.structuredData.inside));
+    assert.match(att.reply, /aaye|aaya/);
+    const seat = data(await ask('Seat A-1 khali hai kya?'));
+    assert.equal(seat.structuredData.kind, 'seat');
+    assert.equal(seat.structuredData.found, true, seat.reply);
+    assert.match(seat.reply, /A-1/);
+    const none = data(await ask('Seat Z-99 khali hai kya?'));
+    assert.equal(none.structuredData.found, false);
+  });
+
+  test('149 growth insights: at-risk students with reminders, and the seat optimizer creates an offer in one tap', async () => {
+    const owner = ctx.tokens.owner;
+    const db = L.state.mongoose.connection.db;
+    const Oid = (v) => new (L.state.mongoose.Types.ObjectId)(v);
+    const mk = async (name, mobile) => {
+      const c = await api('POST', P('/students/create-student'), { token: owner, body: { name, mobile, password: 'Stud#12345', consentGiven: true, branchId: ctx.ids.branchA } });
+      ok(c, 'create ' + name);
+      return Oid((data(c).student || data(c))._id);
+    };
+    const day = 864e5;
+    // an active member who started 10 days ago and never came, and one who came today
+    const away = await mk('Gone Gupta', '9811100771');
+    const here = await mk('Here Hooda', '9811100772');
+    const member = { planStatus: 'active', status: 'active', planId: Oid(ctx.ids.plan), planStartDate: new Date(Date.now() - 10 * day), expiryDate: new Date(Date.now() + 5 * day) };
+    await db.collection('students').updateMany({ _id: { $in: [away, here] } }, { $set: member });
+    const todayIST = new Date(Math.floor((Date.now() + 19800000) / day) * day - 19800000);
+    await db.collection('attendances').insertOne({ libraryId: Oid(ctx.ids.library), studentId: here, branchId: Oid(ctx.ids.branchA), date: todayIST, checkIn: new Date(), status: 'present', createdAt: new Date(), updatedAt: new Date() });
+
+    const list = await api('GET', P('/insights/at-risk'), { token: owner });
+    ok(list, 'at-risk list');
+    const rows = data(list).students;
+    const gone = rows.find((r) => r.id === String(away));
+    assert.ok(gone, 'the member who stopped coming is flagged');
+    assert.ok(!rows.some((r) => r.id === String(here)), 'the member who came today is not');
+    assert.equal(gone.neverCame, true);
+    assert.ok(gone.daysAway >= 10);
+    assert.equal(gone.risk, 'high', 'plan ends in 5 days');
+    assert.match(gone.mobile, /^\d{10}$/, 'ready for a WhatsApp link');
+    assert.match(gone.whatsappText, /Gone/);
+    expectStatus(await api('GET', P('/insights/at-risk?days=1'), { token: owner }), 400, 'at least 2 days');
+
+    // push reminder: once a day
+    const r1 = await api('POST', P('/insights/at-risk/remind'), { token: owner, body: { studentIds: [String(away)] } });
+    ok(r1, 'remind');
+    assert.equal(data(r1).sent, 1);
+    assert.equal(await db.collection('notifications').countDocuments({ recipientId: away, type: 'at_risk_nudge' }), 1);
+    const r2 = data(await api('POST', P('/insights/at-risk/remind'), { token: owner, body: { studentIds: [String(away)] } }));
+    assert.equal(r2.sent, 0);
+    assert.equal(r2.skippedRecent, 1, 'not twice in a day');
+    const again = data(await api('GET', P('/insights/at-risk'), { token: owner })).students.find((r) => r.id === String(away));
+    assert.ok(again.lastRemindedAt, 'the list shows it was reminded');
+
+    // optimizer: an evening plan nobody sits on is an empty shift -> an offer suggestion -> one tap creates it
+    ok(await api('POST', P('/plans'), { token: owner, body: { name: 'Evening Test', durationType: 'monthly', price: 600, shiftName: 'Evening', shiftStart: '16:00', shiftEnd: '22:00' } }), 'evening plan');
+    const opt = await api('GET', P('/insights/optimizer'), { token: owner });
+    ok(opt, 'optimizer');
+    const o = data(opt);
+    assert.ok(o.overall.bookable > 0 && Array.isArray(o.bands) && o.bands.length >= 1, JSON.stringify(o.overall));
+    for (const b of o.bands) assert.equal(b.used + b.empty, b.bookable, `${b.label}: used + empty = bookable`);
+    const evening = o.bands.find((b) => b.name === 'Evening');
+    assert.ok(evening, 'the evening shift is a band');
+    if (evening.occupancyPct < 60 && evening.empty >= 2) {
+      const s = o.suggestions.find((x) => x.band === evening.key);
+      assert.ok(s, 'an offer is suggested for the empty evening');
+      const made = await api('POST', P('/insights/optimizer/apply'), { token: owner, body: { id: s.id } });
+      ok(made, 'apply');
+      const coupon = await db.collection('coupons').findOne({ _id: Oid(data(made).coupon.id) });
+      assert.equal(coupon.showOnWebsite, true, 'shown on the website');
+      assert.equal(coupon.usageLimit, evening.empty, 'limited to the empty seats');
+      assert.match(data(made).shareText, new RegExp(coupon.code));
+      expectStatus(await api('POST', P('/insights/optimizer/apply'), { token: owner, body: { id: s.id } }), 409, 'already running');
+      assert.equal(data(await api('GET', P('/insights/optimizer'), { token: owner })).suggestions.find((x) => x.id === s.id).alreadyActive, true);
+    }
+    expectStatus(await api('POST', P('/insights/optimizer/apply'), { token: owner, body: { id: 'NOPE99' } }), 404, 'unknown suggestion');
   });
 
   test('146 a plan the library assigned starts the moment the student pays online (no re-login)', async () => {

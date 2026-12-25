@@ -83,6 +83,14 @@ const SECTIONS = {
     }).partial(),
   }).partial(),
 };
+SECTIONS.engagement = z.object({
+  dailyMessages: z.boolean(),
+  festivals: z.array(z.object({
+    date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2027-10-29'),
+    name: z.string().trim().min(2).max(40),
+    message: z.string().trim().max(160).optional().default(''),
+  })).max(60),
+}).partial();
 const sectionParams = z.object({ section: z.enum(Object.keys(SECTIONS)) });
 
 const IMPERSONATION = 'Settings cannot be changed during a support session';

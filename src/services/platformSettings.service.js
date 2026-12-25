@@ -27,6 +27,20 @@ const DEFAULTS = Object.freeze({
     scope: 'all', libraryIds: [], allowUserIds: [], allowIps: [], pauseCrons: false,
     reason: '', updatedAt: null, updatedBy: null, updatedByName: null,
   },
+  // Daily study messages to students (engagement.service.js). Festivals here are sent instead of the daily line on
+  // their date; fixed-date days (New Year, Republic Day, Teachers' Day...) are built in. Moon-dated festivals vary:
+  // check these dates each year.
+  engagement: {
+    dailyMessages: true,
+    festivals: [
+      { date: '2027-03-22', name: 'Holi', message: '' },
+      { date: '2027-08-17', name: 'Raksha Bandhan', message: '' },
+      { date: '2027-09-04', name: 'Ganesh Chaturthi', message: '' },
+      { date: '2027-10-09', name: 'Dussehra', message: '' },
+      { date: '2027-10-29', name: 'Diwali', message: '' },
+      { date: '2027-11-14', name: 'Guru Nanak Jayanti', message: '' },
+    ],
+  },
   alerts: {
     superAdminEmails: [],
     events: { newRegistration: true, paymentFailed: true, subscriptionSuspended: true, securityAlert: true },

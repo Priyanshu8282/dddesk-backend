@@ -91,6 +91,7 @@ router.use('/offers', couponRoutes); // alias for offers
 router.use('/reviews', reviewRoutes);
 router.use('/feedback', reviewRoutes); // alias for feedback
 router.use('/reports', reportRoutes);
+router.use('/insights', require('./insights.routes')); // at-risk students + seat / offer optimizer
 router.use('/ai', aiRoutes);
 router.use('/assistant', aiRoutes); // alias for assistant
 router.use('/student-help', require('./studentHelp.routes'));

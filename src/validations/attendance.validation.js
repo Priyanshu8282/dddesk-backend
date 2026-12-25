@@ -6,7 +6,8 @@ const emptyQuery = z.object({}).passthrough();
 
 const scanQR = z.object({
     body: z.object({
-        token: z.string().min(1, 'QR token is required').max(2000)
+        token: z.string().min(1, 'QR token is required').max(2000),
+        action: z.enum(['in', 'out']).optional()
     })
 });
 

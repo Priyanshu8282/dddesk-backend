@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 // Chat log. Only the question, the answer and small metadata are stored; the data context sent
 // to the model is never persisted.
 const pendingActionSchema = new mongoose.Schema({
-    type: { type: String, enum: ['SEND_FEE_REMINDERS'], required: true },
+    type: { type: String, enum: ['SEND_FEE_REMINDERS', 'COLLECT_FEE'], required: true },
     params: { type: mongoose.Schema.Types.Mixed, default: {} },
     preview: { type: mongoose.Schema.Types.Mixed, default: {} },
     tokenHash: { type: String, required: true },

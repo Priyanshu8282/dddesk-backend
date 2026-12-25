@@ -24,7 +24,10 @@ const tenantQuery = z.object({
 const confirmAction = z.object({
     body: z.object({
         token: z.string().regex(/^[a-f0-9]{48}$/, 'Invalid confirmation token'),
-        libraryId: objectId.optional()
+        libraryId: objectId.optional(),
+        // fee recorded by voice: which of the proposed students, and the payment method if changed on the card
+        studentId: objectId.optional(),
+        method: z.enum(['cash', 'upi', 'card', 'cheque', 'bank_transfer', 'online']).optional()
     }),
     query: z.object({ libraryId: objectId.optional() }).optional().default({})
 });

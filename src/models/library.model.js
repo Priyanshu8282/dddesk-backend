@@ -171,7 +171,9 @@ const librarySchema = new mongoose.Schema(
       expiryReminders: { type: Boolean, default: true },
       newEnquiry: { type: Boolean, default: true },
       newComplaint: { type: Boolean, default: true },
-      attendanceAlerts: { type: Boolean, default: false }
+      attendanceAlerts: { type: Boolean, default: false },
+      // one friendly study message a day to students (engagement.service.js)
+      dailyMotivation: { type: Boolean, default: true }
     },
 
     // 🔹 Receipt numbering - consumed by payments

@@ -26,6 +26,7 @@ const ERASE = 'students.erase'; // not in any default role template, so only the
 router.get('/dashboard', requireStudent, studentController.getDashboard);
 router.get('/me', requireStudent, studentController.getMyProfile);
 router.put('/me', requireStudent, validate(studentValidation.updateMyProfile), studentController.updateMyProfile);
+router.put('/me/daily-messages', requireStudent, validate(studentValidation.dailyMessages), studentController.setMyDailyMessages);
 router.post('/me/renew-request', requireStudent, validate(studentValidation.renewRequest), studentController.requestRenewal);
 router.post('/me/logout-all', requireStudent, studentController.logoutAll);
 // Renew online: choose a plan, apply an offer, pay; the membership renews once the bill is paid

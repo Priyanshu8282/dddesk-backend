@@ -733,7 +733,7 @@ module.exports = {
     createSeat, bulkCreateSeats, getSeats, getSeatById, updateSeat, setSeatStatus,
     assignSeat, releaseSeat, releaseSeatForStudent, transferSeat, reserveSeat, deleteSeat,
     getSeatStats, getShiftCounts, getPublicAvailability, getLayout, getSeatHistory, getRecoveryList,
-    expireReservations, isSeatTypeEligible, checkSeatLimit, actorOf, assertPlanFitsSeat, assertShiftChangeSafe
+    expireReservations, isSeatTypeEligible, checkSeatLimit, actorOf, assertPlanFitsSeat, assertShiftChangeSafe, decorateSeats
 };
 
 // ---- Live dashboards (no-op without sockets, never throws) ----

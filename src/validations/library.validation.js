@@ -136,7 +136,7 @@ const profileBody = z.object({
         email: bool.optional(), sms: bool.optional(), push: bool.optional(), whatsapp: bool.optional(),
         feeReminders: bool.optional(), expiryReminders: bool.optional(),
         newEnquiry: bool.optional(), newComplaint: bool.optional(),
-        attendanceAlerts: bool.optional(),
+        attendanceAlerts: bool.optional(), dailyMotivation: bool.optional(),
     })),
     // GST on student fee receipts (amounts are GST-inclusive; applicability is the library's / its CA's call)
     feeTax: json(z.object({

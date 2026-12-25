@@ -233,6 +233,13 @@ exports.getMyProfile = catchAsync(async (req, res) => {
 });
 
 // Student edits only their own contact details (never plan, status, seat or library)
+// The student turns the daily study message on or off for themselves
+exports.setMyDailyMessages = catchAsync(async (req, res) => {
+    const r = await Student.updateOne({ _id: req.user._id, libraryId: req.libraryId }, { $set: { dailyMessages: req.body.enabled } });
+    if (!r.matchedCount) throw new ApiError(404, 'Student not found');
+    ok(res, req.body.enabled ? 'Daily messages are on' : 'Daily messages are off', { dailyMessages: req.body.enabled });
+});
+
 exports.updateMyProfile = catchAsync(async (req, res) => {
     const allowed = ['name', 'email', 'address', 'emergencyContact'];
     const update = {};

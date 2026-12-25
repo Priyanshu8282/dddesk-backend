@@ -383,8 +383,8 @@ const claimQR = async (payload, libraryId, studentId, direction) => {
     return res.modifiedCount === 1;
 };
 
-// A scan this soon after the student's last check-in/out is a repeat, not a new action (see studentScan)
-const REPEAT_SCAN_MS = 2 * MIN;
+// Short debounce only for accidental double-detection right after check-in
+const REPEAT_SCAN_MS = 15 * 1000;
 
 /** The last check-in/out of the student when it happened within REPEAT_SCAN_MS, as a scan result; otherwise null. */
 const recentScanResult = async (studentId, libraryId, open, now = Date.now()) => {
@@ -428,12 +428,27 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
 
     const open = await findOpenSession(student._id, libraryId);
 
-    // A repeat scan right after the last one (scanning the same code again, a double detection, the app retrying after a
-    // slow answer) confirms what already happened instead of flipping the student in/out or failing with "already used".
-    // An explicit action ('in' / 'out') is always honoured.
-    if (!action) {
+    // Accidental double-scan right after check-in confirms check-in instead of immediately checking out.
+    if (!action && open) {
         const repeat = await recentScanResult(student._id, libraryId, open);
         if (repeat) return { ...repeat, warnings: assertEligible(student, libraryId, library, { strictMembership: false }) };
+    }
+
+    // Same day after already checking out: ask the student to confirm before starting another check-in.
+    if (!action && !open) {
+        const todayStart = startOfDayIST(new Date());
+        const checkedOutToday = await Attendance.exists({
+            studentId: student._id, libraryId, date: todayStart, checkOut: { $exists: true },
+        });
+        if (checkedOutToday) {
+            const warnings = assertEligible(student, libraryId, library, { strictMembership: true });
+            return {
+                action: 'confirm-check-in',
+                needsConfirmation: true,
+                message: 'You already checked out today. Do you want to check in again?',
+                warnings,
+            };
+        }
     }
 
     const direction = open ? 'out' : 'in';
