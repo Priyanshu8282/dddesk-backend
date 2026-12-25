@@ -204,6 +204,21 @@ module.exports = (H) => {
     expectStatus(await GET('/students/me'), 401, 'the old token no longer works');
   });
 
+  test('145 ID card: everything the app card shows (same fields as the printed card)', async () => {
+    // fresh sign-in: the logout-all test above ended the shared session
+    const l = await api('POST', U('/login'), { headers: { 'x-client-platform': 'mobile' }, body: { userRole: 'STUDENT', identifier: MOBILE, password: 'Stud#12345', libraryId: ctx.ids.library } });
+    ok(l, 'login');
+    const r = await api('GET', P('/students/me/id-card'), { token: l.body.token });
+    ok(r, 'id card');
+    const c = data(r);
+    assert.ok(isStr(c.code) && /\/verify\//.test(c.verifyUrl), 'signed verify link');
+    assert.ok(['active', 'expired', 'inactive'].includes(c.state), 'live state');
+    assert.ok(isStr(c.student.name) && 'idNo' in c.student && 'photo' in c.student, 'student block');
+    assert.ok('seat' in c && 'validTill' in c && 'branch' in c && 'emergency' in c, 'card fields');
+    if (c.emergency) assert.match(c.emergency.mobile, /^\d{10}$/, 'emergency mobile is 10 digits');
+    if (c.plan && c.plan.shift) assert.doesNotMatch(c.plan.shift, / - /, 'shift written like the printed card');
+  });
+
   test('146 a plan the library assigned starts the moment the student pays online (no re-login)', async () => {
     const owner = ctx.tokens.owner;
     const mobile = '9811100777';

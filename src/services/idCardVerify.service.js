@@ -75,7 +75,7 @@ const verifyBase = () => {
 /** The student's own digital ID card: what the printed card shows, the live status and the signed verify link. */
 exports.cardFor = async (libraryId, studentId) => {
     const s = await Student.findOne({ _id: studentId, libraryId, isDeleted: { $ne: true }, erasedAt: null })
-        .select('name profileImage registrationNumber rollNumber mobile status planStatus expiryDate joiningDate planId seatNumber seatId branchId libraryId')
+        .select('name profileImage registrationNumber rollNumber mobile status planStatus expiryDate joiningDate planId seatNumber seatId branchId libraryId emergencyContact guardianName guardianMobile guardianRelation')
         .populate('planId', 'name shiftName shiftStart shiftEnd')
         .lean();
     if (!s) return null;
@@ -88,7 +88,16 @@ exports.cardFor = async (libraryId, studentId) => {
     const state = expired ? 'expired' : s.status === 'active' && s.planStatus === 'active' ? 'active' : 'inactive';
     const code = makeCode(s._id);
     const p = s.planId || null;
-    const shift = p && (p.shiftName || (p.shiftStart && p.shiftEnd ? `${p.shiftStart} - ${p.shiftEnd}` : null));
+    // "Morning 06:00 AM-12:00 PM", written like the printed card (frontend planShift); null = full day
+    const shift = p && ([p.shiftName, p.shiftStart && p.shiftEnd ? `${p.shiftStart}-${p.shiftEnd}` : null].filter(Boolean).join(' ') || null);
+    const ten = (m) => (m ? String(m).replace(/\D/g, '').slice(-10) : null);
+    // "In emergency" on the back of the card (same choice as the printed card): emergency contact, else the guardian
+    const ec = s.emergencyContact || {};
+    const emergency = ec.mobile
+        ? { who: [ec.name, ec.relation && `(${ec.relation})`].filter(Boolean).join(' ') || null, mobile: ten(ec.mobile) }
+        : s.guardianMobile
+            ? { who: [s.guardianName, s.guardianRelation && `(${s.guardianRelation})`].filter(Boolean).join(' ') || null, mobile: ten(s.guardianMobile) }
+            : null;
     return {
         code,
         verifyUrl: `${verifyBase()}/verify/${code}`,
@@ -102,6 +111,7 @@ exports.cardFor = async (libraryId, studentId) => {
         seat: s.seatNumber || null,
         branch: branch ? branch.name : null,
         validTill: s.expiryDate || null,
+        emergency,
         library: lib ? {
             name: lib.name, logo: lib.logo || null, phone: lib.mobile || null,
             address: [lib.address, lib.city, lib.state, lib.pincode].filter(Boolean).join(', ') || null,
