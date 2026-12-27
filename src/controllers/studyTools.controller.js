@@ -50,4 +50,59 @@ const setHabitToday = catchAsync(async (req, res) => {
     ApiResponse.ok(res, result, result.doneToday ? 'Marked done for today' : 'Unmarked for today');
 });
 
-module.exports = { listNotes, createNote, updateNote, deleteNote, listHabits, createHabit, renameHabit, deleteHabit, setHabitToday };
+// ─── Focus timer ──────────────────────────────────────────────────────────────
+const focusStats = catchAsync(async (req, res) => {
+    const stats = await studyToolsService.focusStats(req.user._id, req.libraryId, (req.query && req.query.days) || 14);
+    ApiResponse.ok(res, stats);
+});
+
+const logFocusSession = catchAsync(async (req, res) => {
+    const session = await studyToolsService.logFocusSession(req.user._id, req.libraryId, req.body);
+    ApiResponse.created(res, session, 'Focus session saved');
+});
+
+const listFocusSessions = catchAsync(async (req, res) => {
+    const sessions = await studyToolsService.listFocusSessions(req.user._id, req.libraryId, (req.query && req.query.limit) || 30);
+    ApiResponse.ok(res, sessions);
+});
+
+const deleteFocusSession = catchAsync(async (req, res) => {
+    await studyToolsService.deleteFocusSession(req.params.id, req.user._id, req.libraryId);
+    ApiResponse.ok(res, null, 'Focus session removed');
+});
+
+const importFocusDays = catchAsync(async (req, res) => {
+    const result = await studyToolsService.importFocusDays(req.user._id, req.libraryId, req.body.days);
+    ApiResponse.ok(res, result, 'Focus history saved to your account');
+});
+
+// ─── Exam countdown ───────────────────────────────────────────────────────────
+const listExams = catchAsync(async (req, res) => {
+    ApiResponse.ok(res, await studyToolsService.listExams(req.user._id, req.libraryId));
+});
+
+const createExam = catchAsync(async (req, res) => {
+    const exam = await studyToolsService.createExam(req.user._id, req.libraryId, req.body);
+    ApiResponse.created(res, exam, 'Exam added');
+});
+
+const updateExam = catchAsync(async (req, res) => {
+    const exam = await studyToolsService.updateExam(req.params.id, req.user._id, req.libraryId, req.body);
+    ApiResponse.ok(res, exam, 'Exam updated');
+});
+
+const deleteExam = catchAsync(async (req, res) => {
+    await studyToolsService.deleteExam(req.params.id, req.user._id, req.libraryId);
+    ApiResponse.ok(res, null, 'Exam deleted');
+});
+
+const importExams = catchAsync(async (req, res) => {
+    const result = await studyToolsService.importExams(req.user._id, req.libraryId, req.body.exams);
+    ApiResponse.ok(res, result, 'Exams saved to your account');
+});
+
+module.exports = {
+    listNotes, createNote, updateNote, deleteNote, listHabits, createHabit, renameHabit, deleteHabit, setHabitToday,
+    focusStats, logFocusSession, listFocusSessions, deleteFocusSession, importFocusDays,
+    listExams, createExam, updateExam, deleteExam, importExams
+};

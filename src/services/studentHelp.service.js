@@ -57,7 +57,7 @@ const generateWithGemini = async (apiKey, message, history) => {
         timer = setTimeout(() => { controller.abort(); reject(Object.assign(new Error('LLM request timed out'), { code: 'LLM_TIMEOUT' })); }, LLM_TIMEOUT_MS);
     });
     try {
-        // client-supplied recent turns only (stateless server: nothing is persisted for this endpoint)
+        // recent turns: the saved thread's (or, for a new chat, the ones an older app replays); the model never sees account data
         const contents = [
             ...history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.text }] })),
             { role: 'user', parts: [{ text: message }] },

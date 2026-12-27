@@ -14,4 +14,11 @@ router.use(requireStudent);
 router.post('/chat', studentHelpLimiter, validate(v.chat), ctrl.chat);
 router.get('/quick-prompts', ctrl.quickPrompts);
 
+// the student's own saved chats (nobody else's, and never an owner's)
+router.get('/conversations', validate(v.listConversations), ctrl.listConversations);
+router.post('/conversations', validate(v.createConversation), ctrl.createConversation);
+router.get('/conversations/:id', validate(v.conversationParams), ctrl.getConversation);
+router.patch('/conversations/:id', validate(v.renameConversation), ctrl.renameConversation);
+router.delete('/conversations/:id', validate(v.conversationParams), ctrl.deleteConversation);
+
 module.exports = router;

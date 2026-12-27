@@ -26,6 +26,12 @@ const aiChatSchema = new mongoose.Schema({
         required: true,
         index: true
     },
+    // the chat thread this exchange belongs to (AiConversation); missing on exchanges saved before threads existed
+    conversationId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'AiConversation',
+        default: undefined
+    },
     prompt: {
         type: String,
         required: true,
@@ -62,6 +68,7 @@ const aiChatSchema = new mongoose.Schema({
 });
 
 aiChatSchema.index({ libraryId: 1, adminId: 1, createdAt: -1 });
+aiChatSchema.index({ conversationId: 1, createdAt: 1 }, { sparse: true });
 
 aiChatSchema.pre(['find', 'findOne', 'countDocuments'], function () {
     this.where({ isDeleted: false });

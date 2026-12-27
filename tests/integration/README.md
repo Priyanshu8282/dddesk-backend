@@ -39,6 +39,7 @@ in `integration.test.js` always run because later parts depend on their data); `
 | `p_realtime.js` | socket auth, room isolation, events, disconnect on revocation |
 | `p_legal.js` | dynamic legal pages: XSS sanitiser suite, draft/publish/schedule lifecycle, immutability, restore/compare, access control, ETag/304, rate limit, consent versions |
 | `p_admin_mobile.js` | one owner/staff mobile, one account: refused duplicates, library choice after password or OTP, duplicate report |
+| `p_ai_chat.js` | assistant chat history: threads saved with every chat call (owner/staff and student help), list/search/reopen/rename/delete, per-user and per-library isolation, 50-thread retention |
 
 The smoke tests write the full route tables (`route-smoke-private.md`, `route-smoke-public.md`) to the run's temp folder.
 

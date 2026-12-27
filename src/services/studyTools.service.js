@@ -1,7 +1,10 @@
+const mongoose = require('mongoose');
 const ApiError = require('../utils/ApiError');
 const StudentNote = require('../models/studentNote.model');
 const StudentHabit = require('../models/studentHabit.model');
 const StudentHabitLog = require('../models/studentHabitLog.model');
+const StudentFocusSession = require('../models/studentFocusSession.model');
+const StudentExam = require('../models/studentExam.model');
 const { startOfDayIST, addDaysIST, istDateKey } = require('../utils/time');
 
 // ─── Notes ────────────────────────────────────────────────────────────────────
@@ -155,7 +158,166 @@ const setHabitToday = async (id, studentId, libraryId, done) => {
     return { doneToday: true };
 };
 
+// ─── Focus timer ──────────────────────────────────────────────────────────────
+// A finished session is uploaded once by the app; `clientId` makes a retry (offline queue, flaky network) a no-op.
+const MAX_SESSION_MINUTES = 600;
+const MAX_SESSIONS_PER_DAY = 200; // far above any real day; stops a buggy client from flooding the collection
+const FOCUS_BACKDATE_DAYS = 60;  // how old a late (queued offline) session may be
+
+const isDuplicateKey = (err) => err && err.code === 11000;
+const toObjectId = (v) => (v instanceof mongoose.Types.ObjectId ? v : new mongoose.Types.ObjectId(String(v)));
+
+/** Per-day totals for the last `days` IST days (oldest first, zero-filled), today's numbers, a 7-day total and the streak. */
+const focusStats = async (studentId, libraryId, days = 14) => {
+    const todayKey = istDateKey(new Date());
+    // look back far enough to count a long streak, not just the days shown
+    const sinceKey = istDateKey(addDaysIST(new Date(), -Math.max(days, FOCUS_BACKDATE_DAYS)));
+    const rows = await StudentFocusSession.aggregate([
+        { $match: { studentId: toObjectId(studentId), libraryId: toObjectId(libraryId), day: { $gte: sinceKey } } },
+        { $group: { _id: '$day', minutes: { $sum: '$minutes' }, sessions: { $sum: '$sessions' } } }
+    ]);
+    const byDay = new Map(rows.map((r) => [r._id, { minutes: r.minutes, sessions: r.sessions }]));
+    const dayAt = (n) => istDateKey(addDaysIST(new Date(), -n));
+    const series = [];
+    for (let i = days - 1; i >= 0; i--) {
+        const key = dayAt(i);
+        const v = byDay.get(key) || { minutes: 0, sessions: 0 };
+        series.push({ date: key, minutes: v.minutes, sessions: v.sessions });
+    }
+    const week = { minutes: 0, sessions: 0 };
+    for (let i = 0; i < 7; i++) {
+        const v = byDay.get(dayAt(i));
+        if (v) { week.minutes += v.minutes; week.sessions += v.sessions; }
+    }
+    // consecutive days with focus, ending today (or yesterday while today has nothing yet)
+    let streak = 0;
+    for (let n = byDay.has(todayKey) ? 0 : 1; n <= FOCUS_BACKDATE_DAYS && byDay.has(dayAt(n)); n++) streak++;
+    const today = byDay.get(todayKey) || { minutes: 0, sessions: 0 };
+    return { today: { date: todayKey, ...today }, week, streak, days: series };
+};
+
+const SESSION_FIELDS = '_id day minutes sessions startedAt endedAt createdAt';
+const pickSession = (d) => ({ _id: d._id, day: d.day, minutes: d.minutes, sessions: d.sessions, startedAt: d.startedAt, endedAt: d.endedAt, createdAt: d.createdAt });
+
+const logFocusSession = async (studentId, libraryId, { minutes, startedAt, endedAt, clientId }) => {
+    const now = Date.now();
+    const end = endedAt ? new Date(endedAt) : new Date(now);
+    if (end.getTime() > now + 5 * 60 * 1000) throw new ApiError(400, 'A focus session cannot end in the future');
+    if (end.getTime() < addDaysIST(new Date(now), -FOCUS_BACKDATE_DAYS).getTime()) throw new ApiError(400, 'This focus session is too old to save');
+    const mins = Math.min(MAX_SESSION_MINUTES, minutes);
+    const start = startedAt ? new Date(startedAt) : new Date(end.getTime() - mins * 60 * 1000);
+    if (start.getTime() > end.getTime()) throw new ApiError(400, 'A session cannot start after it ends');
+
+    if (clientId) {
+        const existing = await StudentFocusSession.findOne({ studentId, libraryId, clientId }).lean();
+        if (existing) return pickSession(existing);
+    }
+    const day = istDateKey(end);
+    const count = await StudentFocusSession.countDocuments({ studentId, libraryId, day });
+    if (count >= MAX_SESSIONS_PER_DAY) throw new ApiError(400, 'Too many focus sessions for one day');
+    try {
+        const doc = await StudentFocusSession.create({ studentId, libraryId, day, minutes: mins, sessions: 1, startedAt: start, endedAt: end, clientId: clientId || undefined });
+        return pickSession(doc);
+    } catch (err) {
+        if (isDuplicateKey(err) && clientId) {
+            const existing = await StudentFocusSession.findOne({ studentId, libraryId, clientId }).lean();
+            if (existing) return pickSession(existing);
+        }
+        throw err;
+    }
+};
+
+const listFocusSessions = (studentId, libraryId, limit = 30) =>
+    StudentFocusSession.find({ studentId, libraryId }).sort({ day: -1, endedAt: -1, createdAt: -1 }).limit(limit).select(SESSION_FIELDS).lean();
+
+const deleteFocusSession = async (id, studentId, libraryId) => {
+    const res = await StudentFocusSession.deleteOne({ _id: id, studentId, libraryId });
+    if (!res.deletedCount) throw new ApiError(404, 'Focus session not found');
+};
+
+/** The app's old on-device daily totals, uploaded once. Idempotent: each day becomes one row keyed 'import:YYYY-MM-DD'. */
+const importFocusDays = async (studentId, libraryId, days) => {
+    const todayKey = istDateKey(new Date());
+    const oldest = istDateKey(addDaysIST(new Date(), -FOCUS_BACKDATE_DAYS));
+    const valid = days.filter((d) => d.date <= todayKey && d.date >= oldest);
+    if (valid.length) {
+        await StudentFocusSession.bulkWrite(valid.map((d) => ({
+            updateOne: {
+                filter: { studentId, clientId: `import:${d.date}` },
+                update: { $setOnInsert: { studentId, libraryId, clientId: `import:${d.date}`, day: d.date, minutes: d.minutes, sessions: d.sessions } },
+                upsert: true
+            }
+        })), { ordered: false });
+    }
+    return { imported: valid.length, skipped: days.length - valid.length };
+};
+
+// ─── Exam countdown ───────────────────────────────────────────────────────────
+const MAX_EXAMS = 50;
+const EXAM_FIELDS = '_id name date subject notes createdAt updatedAt';
+const pickExam = (d) => ({ _id: d._id, name: d.name, date: d.date, subject: d.subject || '', notes: d.notes || '', createdAt: d.createdAt, updatedAt: d.updatedAt });
+
+const listExams = (studentId, libraryId) =>
+    StudentExam.find({ studentId, libraryId }).sort({ date: 1, name: 1 }).select(EXAM_FIELDS).lean();
+
+const createExam = async (studentId, libraryId, { name, date, subject, notes, clientId }) => {
+    if (clientId) {
+        const existing = await StudentExam.findOne({ studentId, libraryId, clientId }).lean();
+        if (existing) return pickExam(existing);
+    }
+    const count = await StudentExam.countDocuments({ studentId, libraryId });
+    if (count >= MAX_EXAMS) throw new ApiError(400, `You can keep up to ${MAX_EXAMS} exams. Delete a finished one first`);
+    try {
+        const doc = await StudentExam.create({ studentId, libraryId, name, date, subject: subject || '', notes: notes || '', clientId: clientId || undefined });
+        return pickExam(doc);
+    } catch (err) {
+        if (isDuplicateKey(err) && clientId) {
+            const existing = await StudentExam.findOne({ studentId, libraryId, clientId }).lean();
+            if (existing) return pickExam(existing);
+        }
+        throw err;
+    }
+};
+
+const updateExam = async (id, studentId, libraryId, { name, date, subject, notes }) => {
+    const exam = await StudentExam.findOne({ _id: id, studentId, libraryId });
+    if (!exam) throw new ApiError(404, 'Exam not found');
+    if (name !== undefined) exam.name = name;
+    if (date !== undefined) exam.date = date;
+    if (subject !== undefined) exam.subject = subject;
+    if (notes !== undefined) exam.notes = notes;
+    await exam.save();
+    return pickExam(exam);
+};
+
+const deleteExam = async (id, studentId, libraryId) => {
+    const res = await StudentExam.deleteOne({ _id: id, studentId, libraryId });
+    if (!res.deletedCount) throw new ApiError(404, 'Exam not found');
+};
+
+/** The app's old on-device exam list, uploaded once. Idempotent on each exam's clientId (its old local id). */
+const importExams = async (studentId, libraryId, exams) => {
+    const ids = [...new Set(exams.map((e) => e.clientId))];
+    const known = new Set((await StudentExam.find({ studentId, clientId: { $in: ids } }).select('clientId').lean()).map((e) => e.clientId));
+    const seen = new Set();
+    const fresh = exams.filter((e) => !known.has(e.clientId) && !seen.has(e.clientId) && seen.add(e.clientId));
+    const room = Math.max(0, MAX_EXAMS - await StudentExam.countDocuments({ studentId, libraryId }));
+    const take = fresh.slice(0, room);
+    if (take.length) {
+        await StudentExam.bulkWrite(take.map((e) => ({
+            updateOne: {
+                filter: { studentId, clientId: e.clientId },
+                update: { $setOnInsert: { studentId, libraryId, clientId: e.clientId, name: e.name, date: e.date, subject: e.subject || '', notes: e.notes || '' } },
+                upsert: true
+            }
+        })), { ordered: false });
+    }
+    return { imported: take.length, skipped: exams.length - take.length };
+};
+
 module.exports = {
     listNotes, createNote, updateNote, deleteNote,
-    listHabits, createHabit, renameHabit, deleteHabit, setHabitToday
+    listHabits, createHabit, renameHabit, deleteHabit, setHabitToday,
+    focusStats, logFocusSession, listFocusSessions, deleteFocusSession, importFocusDays,
+    listExams, createExam, updateExam, deleteExam, importExams
 };

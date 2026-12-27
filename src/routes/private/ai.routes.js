@@ -21,6 +21,13 @@ router.get('/quick-prompts', aiController.getQuickPrompts);
 router.get('/history', validate(aiValidation.historyQuery), aiController.getChatHistory);
 router.delete('/history', validate(aiValidation.tenantQuery), aiController.clearChatHistory);
 
+// Chat threads: each user only ever sees and changes their own
+router.get('/conversations', validate(aiValidation.listConversations), aiController.listConversations);
+router.post('/conversations', validate(aiValidation.createConversation), aiController.createConversation);
+router.get('/conversations/:id', validate(aiValidation.conversationParams), aiController.getConversation);
+router.patch('/conversations/:id', validate(aiValidation.renameConversation), aiController.renameConversation);
+router.delete('/conversations/:id', validate(aiValidation.conversationParams), aiController.deleteConversation);
+
 // Proposed actions run only after explicit confirmation; staff additionally need fees.collect to send fee reminders
 router.post('/confirm', actionLimiter, requirePermission('fees.collect'), validate(aiValidation.confirmAction), aiController.confirmAction);
 router.post('/cancel', actionLimiter, validate(aiValidation.confirmAction), aiController.cancelAction);

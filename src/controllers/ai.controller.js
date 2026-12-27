@@ -4,6 +4,7 @@ const audit = require('../utils/audit');
 const { tenantId } = require('../middlewares/access.middleware');
 const { oid } = require('../services/reportQuery');
 const aiService = require('../services/ai.service');
+const conversations = require('../services/aiConversation.service');
 
 // Tenant as ObjectId. Only superadmin may target another library; everyone else is pinned to req.libraryId.
 const scope = (req) => {
@@ -14,9 +15,13 @@ const scope = (req) => {
 
 const ok = (res, data, message) => res.status(200).json({ success: true, message, data });
 
+// The answer is saved into the user's chat thread (the given one, or a new one titled from this question).
 exports.queryAssistant = catchAsync(async (req, res) => {
-    const result = await aiService.processQuery(scope(req), req.user._id, req.body.prompt, req);
-    ok(res, result, 'AI response generated successfully');
+    const L = scope(req);
+    const thread = await conversations.resolve('owner', L, req.user._id, req.body.conversationId);
+    const result = await aiService.processQuery(L, req.user._id, req.body.prompt, req);
+    const conversation = await conversations.record('owner', L, req.user._id, thread, result.id, req.body.prompt);
+    ok(res, { ...result, conversationId: conversation.id, conversation }, 'AI response generated successfully');
 });
 
 exports.getInsights = catchAsync(async (req, res) => {
@@ -32,8 +37,31 @@ exports.getChatHistory = catchAsync(async (req, res) => {
 });
 
 exports.clearChatHistory = catchAsync(async (req, res) => {
-    await aiService.clearChatHistory(scope(req), req.user._id);
+    const L = scope(req);
+    await aiService.clearChatHistory(L, req.user._id);
+    await conversations.removeAll('owner', L, req.user._id);
     res.status(200).json({ success: true, message: 'Conversation history cleared successfully' });
+});
+
+/* ------------------------------------------------ chat threads (own threads only) */
+exports.listConversations = catchAsync(async (req, res) => {
+    ok(res, await conversations.list('owner', scope(req), req.user._id, req.query), 'Conversations retrieved successfully');
+});
+
+exports.getConversation = catchAsync(async (req, res) => {
+    ok(res, await conversations.get('owner', scope(req), req.user._id, req.params.id), 'Conversation retrieved successfully');
+});
+
+exports.createConversation = catchAsync(async (req, res) => {
+    res.status(201).json({ success: true, message: 'Conversation started', data: await conversations.create('owner', scope(req), req.user._id, req.body.title) });
+});
+
+exports.renameConversation = catchAsync(async (req, res) => {
+    ok(res, await conversations.rename('owner', scope(req), req.user._id, req.params.id, req.body.title), 'Conversation renamed');
+});
+
+exports.deleteConversation = catchAsync(async (req, res) => {
+    ok(res, await conversations.remove('owner', scope(req), req.user._id, req.params.id), 'Conversation deleted');
 });
 
 // Explicit confirmation of a previously proposed action (nothing runs without this call)
