@@ -56,7 +56,12 @@ const assertFeature = async (libraryId, key) => {
     if (!libraryId) return;
     const features = await loadPlanFeatures(libraryId);
     if (features === null) return;
-    if (!planAllowsFeature(features, key)) throw new ApiError(403, featureMessage(key));
+    if (!planAllowsFeature(features, key)) {
+        const e = new ApiError(403, featureMessage(key));
+        e.errorCode = 'FEATURE_NOT_IN_PLAN';
+        e.data = { feature: key };
+        throw e;
+    }
 };
 
 /** A 403 ApiError carrying errorCode PLAN_LIMIT_REACHED and { resource, limit, used } for the apps */

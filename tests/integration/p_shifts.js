@@ -88,7 +88,7 @@ module.exports = (H) => {
 
   test('S3 an overlapping shift is refused naming the shift; full day blocks everything', async () => {
     S.mid1 = await mkStudent('Mira Mid', S.mid);
-    refused(await assign(S.seats[0], S.mid1), /Mohan Morning \(Shift Morning 06:00-14:00\), which overlaps Mira Mid's shift \(Shift Mid 12:00-18:00\)/);
+    refused(await assign(S.seats[0], S.mid1), /Mohan Morning \(Shift Morning 6:00 AM - 2:00 PM\), which overlaps Mira Mid's shift \(Shift Mid 12:00 PM - 6:00 PM\)/);
 
     S.f1 = await mkStudent('Farhan Full', S.full);
     refused(await assign(S.seats[0], S.f1), /Farhan Full has a full-day plan/);

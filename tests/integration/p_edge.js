@@ -343,4 +343,35 @@ module.exports = (H) => {
     const created = await col('students').countDocuments({ mobile: { $in: ['9811101001', '9811101002', '12345', '9811101004'] } });
     assert.equal(created, 1, 'only the valid adult row was created (minor without guardian, bad mobile, bad Aadhaar rejected): ' + created);
   });
+
+  test('61 student bulk import: a full batch is created in parallel with unique registration numbers', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ rowNumber: i + 2, name: `Batch Student ${i}`, mobile: `98111020${String(i).padStart(2, '0')}` }));
+    rows.push({ rowNumber: 99, name: 'Batch Repeat', mobile: '9811102000' });
+    const t0 = Date.now();
+    const real = await api('POST', P('/students/import'), { token: T('owner'), body: { rows, consentConfirmed: true } });
+    ok(real, 'batch import');
+    console.log('IMPORT 40 rows took', Date.now() - t0, 'ms');
+    const out = data(real) || [];
+    assert.equal(out.length, rows.length, 'one result per row, in file order');
+    assert.deepEqual(out.map((r) => r.row), rows.map((r) => r.rowNumber), 'results keep the file order');
+    const createdRows = out.filter((r) => r.status === 'created');
+    assert.equal(createdRows.length, 40, 'every valid row created: ' + JSON.stringify(out.filter((r) => r.status !== 'created')));
+    assert.equal(out[40].status, 'failed', 'a mobile repeated in the file is refused');
+    const regs = createdRows.map((r) => r.registrationNumber);
+    assert.equal(new Set(regs).size, 40, 'registration numbers are unique');
+    assert.ok(real.body.limit && real.body.limit.resource === 'students' && real.body.limit.reached === false, 'capacity reported: ' + JSON.stringify(real.body.limit));
+    const inDb = await col('students').countDocuments({ mobile: { $in: rows.map((r) => r.mobile) } });
+    assert.equal(inDb, 40);
+    // passwords are hashed on worker threads: the temporary password handed to the owner must sign in
+    const firstRow = createdRows[0];
+    assert.ok(firstRow.tempPassword, 'temporary password returned once');
+    const l = await api('POST', U('/login'), { body: { identifier: firstRow.mobile, password: firstRow.tempPassword, userRole: 'student', libraryId: ctx.ids.library } });
+    ok(l, 'imported student signs in with the temporary password');
+    const stored = await col('students').findOne({ mobile: firstRow.mobile });
+    assert.match(stored.password, /^\$2[aby]\$10\$/, 'stored as a bcrypt hash');
+    const again = await api('POST', P('/students/import'), { token: T('owner'), body: { rows: rows.slice(0, 3), consentConfirmed: true } });
+    assert.ok((data(again) || []).every((r) => r.status === 'duplicate'), 'a second import of the same rows creates nothing');
+    // keep the library's student counts as the later parts expect them
+    await col('students').deleteMany({ mobile: { $in: rows.map((r) => r.mobile) } });
+  });
 };

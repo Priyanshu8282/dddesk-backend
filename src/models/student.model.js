@@ -162,7 +162,8 @@ studentSchema.set('toObject', { transform: sanitize });
 
 // Hash password before saving
 studentSchema.pre('save', async function () {
-    if (this.isModified('password')) {
+    // $locals.passwordHashed: the bulk import already hashed it on a worker thread (utils/passwordHashPool.js)
+    if (this.isModified('password') && !this.$locals.passwordHashed) {
         this.password = await bcrypt.hash(this.password, 10);
     }
 });

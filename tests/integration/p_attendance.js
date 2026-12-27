@@ -212,6 +212,28 @@ module.exports = (H) => {
     await punch(sid, 'out', new Date(Date.now() + 60000));
   });
 
+  test('151b one QR code: check in, out and in again in its minute, never "still being recorded"', async () => {
+    const sid = await mkStudent('Qr Quinn', { planId: ctx.ids.plan });
+    await Student().updateOne({ _id: sid }, { $set: { planStatus: 'active', expiryDate: new Date(Date.now() + 30 * DAY), paymentStatus: 'paid' } });
+    const lib = await Library().findById(ctx.ids.library).lean();
+    const library = { ...lib, attendanceRules: { ...lib.attendanceRules, enforceShift: false } };
+    const { qrText } = await svc().generateQR(ctx.ids.library);
+    const scan = async (action) => svc().studentScan({ student: await Student().findById(sid), library, token: qrText, action });
+    const wait = () => new Promise((r) => setTimeout(r, 20));
+
+    const first = await scan('in');
+    assert.equal(first.action, 'check-in');
+    await wait();
+    assert.equal((await scan('out')).action, 'check-out');
+    await wait();
+    const again = await scan('in');
+    assert.equal(again.action, 'check-in', 'the same code checks in again after a check-out');
+    assert.notEqual(String(again.attendance._id), String(first.attendance._id), 'a new session');
+    assert.equal((await scan()).repeat, true, 'a double scan right after is still answered as a repeat');
+    await wait();
+    assert.equal((await scan('out')).action, 'check-out', 'and out again');
+  });
+
   test('152 DailyCode model is gone', () => {
     assert.equal(require(SRC + '/models').DailyCode, undefined);
     assert.ok(!L.breq('mongoose').modelNames().includes('DailyCode'));

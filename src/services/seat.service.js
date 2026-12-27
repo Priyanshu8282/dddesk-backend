@@ -7,7 +7,7 @@ const Attendance = require('../models/attendance.model');
 const SeatHistory = require('../models/seatHistory.model');
 const ApiError = require('../utils/ApiError');
 const pick = require('../utils/pick');
-const { FULL_DAY, shiftOf, overlaps, availabilityOf } = require('../utils/seatShift');
+const { FULL_DAY, shiftOf, shiftText12, overlaps, availabilityOf } = require('../utils/seatShift');
 const entitlement = require('./entitlement.service');
 
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -98,8 +98,8 @@ const assertShiftFree = (seat, me, others) => {
     if (!clash) return;
     const who = clash.name || 'another student';
     if (clash.shift.fullDay) throw new ApiError(400, `Seat ${seat.seatNumber} is already occupied by ${who} for the full day`);
-    if (me.shift.fullDay) throw new ApiError(400, `Seat ${seat.seatNumber} is already occupied by ${who} (${clash.shift.label}). ${me.name} has a full-day plan, which cannot share it`);
-    throw new ApiError(400, `Seat ${seat.seatNumber} is already occupied by ${who} (${clash.shift.label}), which overlaps ${me.name}'s shift (${me.shift.label})`);
+    if (me.shift.fullDay) throw new ApiError(400, `Seat ${seat.seatNumber} is already occupied by ${who} (${shiftText12(clash.shift)}). ${me.name} has a full-day plan, which cannot share it`);
+    throw new ApiError(400, `Seat ${seat.seatNumber} is already occupied by ${who} (${shiftText12(clash.shift)}), which overlaps ${me.name}'s shift (${shiftText12(me.shift)})`);
 };
 
 /** Everyone on the seat except `exceptId`, with their shifts. */

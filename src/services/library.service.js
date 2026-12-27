@@ -11,7 +11,7 @@ const { removeUploadedFile, removeUploadedFiles } = require('../utils/fileCleanu
 
 // Library profile & settings (spec section 7). Only these keys can ever be written by an owner.
 const FLAT_FIELDS = [
-  'name', 'description', 'alternativeMobileNumber', 'email', 'address', 'city', 'state', 'country', 'pincode',
+  'name', 'ownerName', 'description', 'alternativeMobileNumber', 'email', 'address', 'city', 'state', 'country', 'pincode',
   'website', 'gstNumber', 'facilities', 'seatCapacity', 'weeklyHolidays', 'rules', 'terms', 'timezone', 'currency',
 ];
 const NESTED_FIELDS = [

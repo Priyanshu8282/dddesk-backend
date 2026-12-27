@@ -4,10 +4,12 @@ const router = express.Router();
 const c = require('../../controllers/report.controller');
 const validate = require('../../middlewares/validate.middleware');
 const { requireStaff, requirePermission } = require('../../middlewares/access.middleware');
+const { requireFeature } = require('../../middlewares/entitlement.middleware');
 const { reportValidation: v } = require('../../validations');
 
-// Students never reach reports; staff need reports.view (owners and superadmin pass)
-router.use(requireStaff, requirePermission('reports.view'));
+// Students never reach reports; staff need reports.view (owners and superadmin pass).
+// The library's plan must include reports too (a plan that lists no feature keys allows everything).
+router.use(requireStaff, requirePermission('reports.view'), requireFeature('reports'));
 
 router.get('/finance', validate(v.dateRangeQuery), c.getFinanceReport);
 router.get('/students', validate(v.studentReportQuery), c.getStudentsReport);
@@ -26,7 +28,7 @@ router.get('/types', c.listTypes);
 router.get('/data/:type', validate(v.dataQuery), c.getDataset);
 
 // CSV / Excel (SpreadsheetML .xls) / JSON export of the full filtered dataset
-router.get('/export', requirePermission('reports.export'), exportLimiter, validate(v.exportQuery), c.exportData);
+router.get('/export', requirePermission('reports.export'), requireFeature('exports'), exportLimiter, validate(v.exportQuery), c.exportData);
 
 // Business intelligence
 router.get('/bi/overview', validate(v.biQuery), c.biOverview);

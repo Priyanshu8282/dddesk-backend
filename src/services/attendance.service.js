@@ -11,6 +11,7 @@ const Library = require('../models/library.model');
 const ApiError = require('../utils/ApiError');
 const escapeRegex = require('../utils/escapeRegex');
 const { startOfDayIST, endOfDayIST, toISTString, IST_OFFSET_MS, DAY_MS } = require('../utils/time');
+const { clockRange12 } = require('../utils/seatShift');
 
 const MIN = 60 * 1000;
 const STALE_SESSION_MS = 16 * 60 * MIN;
@@ -232,7 +233,7 @@ const getShiftWindow = async (student) => {
     const start = shiftMinutes(plan.shiftStart);
     const end = shiftMinutes(plan.shiftEnd);
     if (start === null || end === null) return null;
-    return { start, end, name: plan.shiftName || '', label: `${plan.shiftStart} - ${plan.shiftEnd}` };
+    return { start, end, name: plan.shiftName || '', label: clockRange12(plan.shiftStart, plan.shiftEnd) };
 };
 
 // Attendance belongs to the student's branch, or else the branch of the student's seat
@@ -383,6 +384,17 @@ const claimQR = async (payload, libraryId, studentId, direction) => {
     return res.modifiedCount === 1;
 };
 
+// A claim made before the student's last state change (e.g. checked in, out and now in again inside one code's
+// validity) belongs to an earlier session: take it over for this one. Atomic, so of two parallel requests one wins.
+const reclaimQR = async (payload, studentId, direction, since) => {
+    if (!since) return false;
+    const res = await AttendanceQR.updateOne(
+        { nonce: payload.jti, scans: { $elemMatch: { studentId, direction, at: { $lt: new Date(since) } } } },
+        { $set: { 'scans.$.at': new Date() } }
+    );
+    return res.modifiedCount === 1;
+};
+
 // Short debounce only for accidental double-detection right after check-in
 const REPEAT_SCAN_MS = 15 * 1000;
 
@@ -460,7 +472,13 @@ const studentScan = async ({ student, library, token, action, source = 'qr' }) =
     }
 
     if (payload) {
-        const claimed = await claimQR(payload, libraryId, student._id, direction);
+        let claimed = await claimQR(payload, libraryId, student._id, direction);
+        if (!claimed) {
+            const since = direction === 'out'
+                ? open.checkIn
+                : (await Attendance.findOne({ studentId: student._id, libraryId, checkOut: { $exists: true } }).sort({ checkOut: -1 }).select('checkOut').lean())?.checkOut;
+            claimed = await reclaimQR(payload, student._id, direction, since);
+        }
         if (!claimed) {
             // Another request of this student with this code and direction is in flight right now (two detections at
             // once). It is doing the work: wait for it and answer with its result instead of an error.

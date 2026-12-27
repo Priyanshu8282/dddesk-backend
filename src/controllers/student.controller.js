@@ -54,7 +54,7 @@ exports.importStudents = catchAsync(async (req, res) => {
     const { summary } = result;
     ok(res, dryRun
         ? `${summary.valid} of ${summary.total} rows are ready to import`
-        : `${summary.created} student${summary.created === 1 ? '' : 's'} imported`, result.results, { summary, dryRun: result.dryRun }, 200);
+        : `${summary.created} student${summary.created === 1 ? '' : 's'} imported`, result.results, { summary, dryRun: result.dryRun, limit: result.limit }, 200);
 });
 
 exports.getAllStudents =catchAsync(async (req, res) => {

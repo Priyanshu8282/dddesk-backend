@@ -21,6 +21,20 @@ const toMinutes = (text) => {
     return h * 60 + min;
 };
 
+/** '06:00' / '6:00 pm' -> '6:00 AM' / '6:00 PM' for text people read; unreadable input comes back unchanged. */
+const clock12 = (text) => {
+    const m = toMinutes(text);
+    if (m === null) return String(text ?? '');
+    const h = Math.floor(m / 60);
+    return `${h % 12 === 0 ? 12 : h % 12}:${String(m % 60).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+
+/** '06:00', '14:00' -> '6:00 AM - 2:00 PM' */
+const clockRange12 = (start, end, sep = ' - ') => `${clock12(start)}${sep}${clock12(end)}`;
+
+/** A shiftOf() result for messages: 'Morning 6:00 AM - 2:00 PM' / 'Full day'. */
+const shiftText12 = (shift) => (shift.fullDay ? 'Full day' : [shift.name, clockRange12(shift.start, shift.end)].filter(Boolean).join(' '));
+
 const hhmm = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 
 /** The shift of a plan; no plan, a plan without times, or start = end all mean full day. */
@@ -72,4 +86,4 @@ const availabilityOf = (status, shifts, workingHours) => {
     return { shiftState: windows.length ? 'partly_free' : 'full', freeWindows: windows };
 };
 
-module.exports = { FULL_DAY, MIN_FREE_MINUTES, toMinutes, shiftOf, overlaps, freeWindows, availabilityOf };
+module.exports = { FULL_DAY, MIN_FREE_MINUTES, toMinutes, clock12, clockRange12, shiftText12, shiftOf, overlaps, freeWindows, availabilityOf };

@@ -31,6 +31,7 @@ const planBrief = (p, cycle) => (p ? {
 exports.getSubscription = async (libraryId) => {
     const lib = await loadLibrary(libraryId);
     let plan = lib.subscriptionPlanId ? await PlatformPlan.findById(lib.subscriptionPlanId).lean() : null;
+    const planLinked = !!plan;
     // No plan linked yet (fast-track sign-up): use the real Free/Basic plan's own name, features and limits,
     // not the legacy "free" string field, so the billing page shows an actual plan, not a bare stub.
     if (!plan) {
@@ -41,7 +42,8 @@ exports.getSubscription = async (libraryId) => {
         ? await PlatformPlan.findById(lib.pendingPlanChange.platformPlanId).lean() : null;
     const cycle = lib.billingCycle || 'monthly';
     const running = ['active', 'trial'].includes(st.state);
-    const entitlements = await entitlement.getEntitlements(libraryId, { library: lib, plan });
+    // must match assertFeature: with no linked plan nothing is gated, whatever the fallback plan lists
+    const entitlements = await entitlement.getEntitlements(libraryId, { library: lib, plan: planLinked ? plan : null });
     return {
         plan: planBrief(plan, cycle) || { name: lib.subscriptionPlan },
         billingCycle: cycle,
@@ -66,6 +68,7 @@ exports.getSubscription = async (libraryId) => {
         } : null,
         cancelAtPeriodEnd: !!lib.cancelAtPeriodEnd,
         cancelReason: lib.cancelReason || null,
+        planLinked,
         entitlements                                  // { features, usage: { students|seats|staff|branches: { used, limit } } }
     };
 };

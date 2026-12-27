@@ -78,6 +78,7 @@ const register = z.object({
 const url = z.string().trim().max(300);
 const profileBody = z.object({
     name: z.string().trim().min(2).max(120),
+    ownerName: z.string().trim().min(2, 'Owner name must be at least 2 letters').max(100),
     description: z.string().trim().max(2000),
     alternativeMobileNumber: z.union([z.literal(''), mobile]), // '' clears it
     email: z.union([z.literal(''), z.string().trim().toLowerCase().email('Enter a valid email address')]), // optional: '' clears it

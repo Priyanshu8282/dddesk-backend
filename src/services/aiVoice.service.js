@@ -12,6 +12,7 @@ const Attendance = require('../models/attendance.model');
 const AiChat = require('../models/aiChat.model');
 const ApiError = require('../utils/ApiError');
 const { startOfDayIST } = require('../utils/time');
+const { clockRange12, shiftText12 } = require('../utils/seatShift');
 const { branchFilter, assertBranchAccess } = require('../utils/branchScope');
 const { parseVoiceCommand, nameScore, METHOD_LABEL } = require('../utils/voiceCommand');
 
@@ -154,9 +155,9 @@ const seatStatus = async (L, adminId, req, prompt, cmd) => {
     const [d] = await require('./seat.service').decorateSeats([seat], L);
     const ids = (d.occupants || []).map((o) => o.student).filter(Boolean);
     const names = new Map((await Student.find({ _id: { $in: ids }, libraryId: L }).select('name').lean()).map((s) => [String(s._id), s.name]));
-    const people = (d.occupants || []).map((o) => ({ name: names.get(String(o.student?._id || o.student)) || 'Student', shift: o.shift?.fullDay ? (h ? 'poora din' : 'full day') : o.shift?.label || '' }));
+    const people = (d.occupants || []).map((o) => ({ name: names.get(String(o.student?._id || o.student)) || 'Student', shift: o.shift?.fullDay ? (h ? 'poora din' : 'full day') : o.shift ? shiftText12(o.shift) : '' }));
     const no = seat.seatNumber;
-    const windows = (d.freeWindows || []).map((w) => `${w.start}–${w.end}`).join(', ');
+    const windows = (d.freeWindows || []).map((w) => clockRange12(w.start, w.end, '–')).join(', ');
     const where = [seat.type, seat.floor && `floor ${seat.floor}`, seat.room].filter(Boolean).join(', ');
     const who = people.map((p) => `${p.name}${p.shift ? ` (${p.shift})` : ''}`).join(', ');
     let reply;

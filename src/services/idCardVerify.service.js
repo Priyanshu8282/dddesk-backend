@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const config = require('../config/config');
 const Student = require('../models/student.model');
 const Library = require('../models/library.model');
+const { clockRange12 } = require('../utils/seatShift');
 
 /**
  * Student ID card verification.
@@ -88,8 +89,8 @@ exports.cardFor = async (libraryId, studentId) => {
     const state = expired ? 'expired' : s.status === 'active' && s.planStatus === 'active' ? 'active' : 'inactive';
     const code = makeCode(s._id);
     const p = s.planId || null;
-    // "Morning 06:00 AM-12:00 PM", written like the printed card (frontend planShift); null = full day
-    const shift = p && ([p.shiftName, p.shiftStart && p.shiftEnd ? `${p.shiftStart}-${p.shiftEnd}` : null].filter(Boolean).join(' ') || null);
+    // "Morning 6:00 AM - 12:00 PM" (12-hour, like the printed card); null = full day
+    const shift = p && ([p.shiftName, p.shiftStart && p.shiftEnd ? clockRange12(p.shiftStart, p.shiftEnd) : null].filter(Boolean).join(' ') || null);
     const ten = (m) => (m ? String(m).replace(/\D/g, '').slice(-10) : null);
     // "In emergency" on the back of the card (same choice as the printed card): emergency contact, else the guardian
     const ec = s.emergencyContact || {};

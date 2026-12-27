@@ -38,6 +38,11 @@ module.exports = (H) => {
     ok(preview, 'import preview');
     const previewRows = data(preview) || [];
     assert.ok(previewRows.length === 2 && previewRows.every((r) => r.status === 'failed' && /Student limit reached/.test(r.message)), 'preview at the limit: ' + JSON.stringify(previewRows));
+    assert.ok(preview.body.limit && preview.body.limit.reached === true && preview.body.limit.remaining === 0, 'preview reports the limit for the upgrade popup: ' + JSON.stringify(preview.body.limit));
+    // a real import at the limit creates nothing and says why
+    const atLimit = await api('POST', P('/students/import'), { token: T('owner2'), body: { consentConfirmed: true, rows: [{ name: 'Over One', mobile: '9811110903' }] } });
+    ok(atLimit, 'import at the limit');
+    assert.ok((data(atLimit) || []).every((r) => r.status === 'failed' && /Student limit reached/.test(r.message)) && atLimit.body.limit.reached === true, 'import at the limit: ' + atLimit.text.slice(0, 300));
     // staff limit
     const s1 = await api('POST', P('/admins'), { token: T('owner2'), body: staffBody('L2 Staff 1', 51, (await col('roles').findOne({ libraryId: Oid(ctx.ids.library2), name: 'Receptionist' }))._id.toString(), []) });
     console.log('first staff in lib2 ->', s1.status);

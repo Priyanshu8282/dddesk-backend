@@ -166,3 +166,16 @@ test('escapeRegex neutralises search input used in $regex queries', () => {
   assert.ok(!re.test('anything else'));
   assert.equal(escapeRegex(), '');
 });
+
+test('clock12 / clockRange12 / shiftText12 write shift times in 12-hour form for messages', () => {
+  const { clock12, clockRange12, shiftText12, shiftOf, FULL_DAY } = src('utils/seatShift');
+  assert.equal(clock12('06:00'), '6:00 AM');
+  assert.equal(clock12('00:15'), '12:15 AM');
+  assert.equal(clock12('12:30'), '12:30 PM');
+  assert.equal(clock12('23:59'), '11:59 PM');
+  assert.equal(clock12('6:00 pm'), '6:00 PM');
+  assert.equal(clock12('soon'), 'soon');
+  assert.equal(clockRange12('22:00', '06:00'), '10:00 PM - 6:00 AM');
+  assert.equal(shiftText12(shiftOf({ shiftName: 'Morning', shiftStart: '06:00', shiftEnd: '14:00' })), 'Morning 6:00 AM - 2:00 PM');
+  assert.equal(shiftText12(FULL_DAY), 'Full day');
+});

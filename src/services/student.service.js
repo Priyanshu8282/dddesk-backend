@@ -22,6 +22,7 @@ const { computeProration } = require('../utils/feeMath');
 const seatService = require('./seat.service');
 const planService = require('./plan.service');
 const entitlement = require('./entitlement.service');
+const { hashPasswords } = require('../utils/passwordHashPool');
 
 const isValidId = (v) => mongoose.Types.ObjectId.isValid(String(v));
 
@@ -60,9 +61,19 @@ const generateTempPassword = () => {
     return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
 };
 
-const nextRegistrationNumber = async (libraryId) => {
-    const seq = await Counter.next(`student-reg:${libraryId}`);
-    return `REG-${String(seq).padStart(4, '0')}`;
+const formatRegistrationNumber = (seq) => `REG-${String(seq).padStart(4, '0')}`;
+const nextRegistrationNumber = async (libraryId) => formatRegistrationNumber(await Counter.next(`student-reg:${libraryId}`));
+
+/** Reserves `count` consecutive registration numbers with one atomic increment (bulk import). */
+const reserveRegistrationNumbers = async (libraryId, count) => {
+    if (count <= 0) return [];
+    const doc = await Counter.findOneAndUpdate(
+        { _id: `student-reg:${libraryId}` },
+        { $inc: { seq: count } },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+    const first = doc.seq - count + 1;
+    return Array.from({ length: count }, (_, i) => formatRegistrationNumber(first + i));
 };
 
 const loadStudent = async (id, libraryId) => {
@@ -350,7 +361,12 @@ const rollbackRegistration = async (student, libraryId, req) => {
     }
 };
 
-const registerStudent = async (libraryId, body, req) => {
+/**
+ * `opts` lets the bulk import reuse work it already did once for the whole file (consent record, plan-limit and
+ * duplicate checks, branch check, a reserved registration number) and skip reloading the saved student.
+ * The unique mobile index and the post-insert limit re-check still guard every insert.
+ */
+const registerStudent = async (libraryId, body, req, opts = {}) => {
     const data = normaliseBody(body);
     normaliseContactFields(data);
 
@@ -358,18 +374,18 @@ const registerStudent = async (libraryId, body, req) => {
     if (!dpdp.toBool(body.consentGiven)) throw new ApiError(400, "The student's consent to data processing is required");
     const guardianConsentGiven = dpdp.toBool(body.guardianConsentGiven);
     assertMinorRules(data.dob, { guardianName: data.guardianName, guardianMobile: data.guardianMobile, guardianConsentGiven });
-    data.consent = await buildConsent(req);
+    data.consent = opts.consent ? { ...opts.consent } : await buildConsent(req);
     if (guardianConsentGiven) data.guardianConsent = { given: true, givenAt: new Date() };
     await applyAadhaar(data, libraryId);
 
     // Subscription plan limit (re-checked after the insert below)
-    await entitlement.enforceLimit('maxStudents', libraryId, 1);
+    if (!opts.limitChecked) await entitlement.enforceLimit('maxStudents', libraryId, 1);
 
-    if (await Student.findOne({ libraryId, mobile: data.mobile })) {
+    if (!opts.knownNew && await Student.findOne({ libraryId, mobile: data.mobile })) {
         throw new ApiError(409, 'A student with this mobile number already exists in this library');
     }
 
-    if (data.branchId) data.branchId = await validateBranch(data.branchId, libraryId);
+    if (data.branchId && !opts.branchChecked) data.branchId = await validateBranch(data.branchId, libraryId);
 
     // Validate optional plan / seat up-front so we fail before creating anything
     const plan = body.planId ? await loadPlan(body.planId, libraryId) : null;
@@ -387,20 +403,24 @@ const registerStudent = async (libraryId, body, req) => {
 
     // Credentials: provided password or generated temp password; always force a change
     const generated = !body.password;
-    const plainPassword = body.password || generateTempPassword();
+    const prehashed = generated && opts.tempPassword && opts.passwordHash;
+    const plainPassword = body.password || (prehashed ? opts.tempPassword : generateTempPassword());
 
-    const registrationNumber = await nextRegistrationNumber(libraryId);
+    const registrationNumber = opts.registrationNumber || await nextRegistrationNumber(libraryId);
     let student;
     try {
-        student = await Student.create({
+        student = new Student({
             ...data,
             libraryId,
             registrationNumber,
-            password: plainPassword,
+            password: prehashed ? opts.passwordHash : plainPassword,
             mustChangePassword: true,
             planStatus: 'none',
             createdBy: req?.user?._id
         });
+        if (prehashed) student.$locals.passwordHashed = true;
+        await student.save();
+        delete student.$locals.passwordHashed;
     } catch (e) {
         if (e && e.code === 11000) throw new ApiError(409, 'A student with this mobile number already exists in this library');
         throw e;
@@ -437,7 +457,7 @@ const registerStudent = async (libraryId, body, req) => {
 
     if (req) audit(req, 'student.create', 'Student', student._id, { registrationNumber, mobile: student.mobile });
 
-    const fresh = await Student.findById(student._id);
+    const fresh = opts.skipReload ? null : await Student.findById(student._id);
     return {
         student: fresh || student,
         credentials: generated ? { tempPassword: plainPassword, mustChangePassword: true } : undefined,
@@ -1376,6 +1396,8 @@ const exportStudentsCsv = async (libraryId, q, scope, write) => {
 // Bulk import (spreadsheet rows are parsed in the browser, validated and created here)
 // ---------------------------------------------------------------------------
 const IMPORT_MAX_ROWS = 100;
+// Rows created at the same time: overlaps the password hashing with the database round trips without flooding the pool
+const IMPORT_CONCURRENCY = 8;
 const clean = (v) => (v === undefined || v === null ? '' : String(v).trim());
 
 /** 10-digit Indian mobile; accepts +91 / 91 / 0 prefixes and spaces or dashes. Returns null when invalid. */
@@ -1476,6 +1498,7 @@ const importStudents = async (libraryId, rows, req, { dryRun = false, branchId =
     // Duplicates inside the file (first occurrence wins) and against students already in the library
     const seenMobile = new Map();
     const seenSeat = new Set();
+    const seenAadhaar = new Map();
     parsed.forEach((r) => {
         if (r.data.mobile) {
             if (seenMobile.has(r.data.mobile)) r.errors.push(`Duplicate mobile in the file (also on row ${seenMobile.get(r.data.mobile)})`);
@@ -1486,51 +1509,75 @@ const importStudents = async (libraryId, rows, req, { dryRun = false, branchId =
             if (seenSeat.has(k)) r.errors.push('Same seat used twice in the file');
             seenSeat.add(k);
         }
+        // rows are created in parallel, so the per-row database check cannot see an Aadhaar repeated in the same file
+        if (r.data.aadhaarNumber) {
+            if (seenAadhaar.has(r.data.aadhaarNumber)) r.errors.push(`Duplicate Aadhaar number in the file (also on row ${seenAadhaar.get(r.data.aadhaarNumber)})`);
+            else seenAadhaar.set(r.data.aadhaarNumber, r.rowNumber);
+        }
     });
-    const existing = new Set((await Student.find({ libraryId, mobile: { $in: [...seenMobile.keys()] } }).select('mobile').lean()).map((s) => s.mobile));
+    const [existingRows, capacity] = await Promise.all([
+        seenMobile.size ? Student.find({ libraryId, mobile: { $in: [...seenMobile.keys()] } }).select('mobile').lean() : [],
+        entitlement.remainingCapacity('maxStudents', libraryId)
+    ]);
+    const existing = new Set(existingRows.map((s) => s.mobile));
 
-    // The preview shows which rows the plan limit would stop, instead of calling them all valid
-    const capacity = dryRun ? await entitlement.remainingCapacity('maxStudents', libraryId) : null;
-    let previewSlots = capacity ? capacity.remaining : null;
-
-    const results = [];
-    for (let i = 0; i < parsed.length; i++) {
-        const r = parsed[i];
+    const results = new Array(parsed.length);
+    const toCreate = [];
+    // Rows past the plan's remaining capacity are refused up front (preview and import alike) instead of one query each
+    let slots = capacity.remaining;
+    let limitHit = null;
+    const limitMessage = () => entitlement.limitError('maxStudents', capacity.limit, capacity.used).message;
+    parsed.forEach((r, i) => {
         const base = { row: r.rowNumber, name: r.name, mobile: r.mobile };
         if (r.data.mobile && existing.has(r.data.mobile)) {
-            results.push({ ...base, status: 'duplicate', message: 'A student with this mobile already exists' });
-            continue;
+            results[i] = { ...base, status: 'duplicate', message: 'A student with this mobile already exists' };
+        } else if (r.errors.length) {
+            results[i] = { ...base, status: 'failed', message: r.errors.join('; ') };
+        } else if (slots === 0) {
+            limitHit = limitHit || limitMessage();
+            results[i] = { ...base, status: 'failed', message: limitHit };
+        } else {
+            if (slots !== null) slots -= 1;
+            if (dryRun) results[i] = { ...base, status: 'valid' };
+            else toCreate.push(i);
         }
-        if (r.errors.length) {
-            results.push({ ...base, status: 'failed', message: r.errors.join('; ') });
-            continue;
-        }
-        if (dryRun) {
-            if (previewSlots === 0) {
-                const e = entitlement.limitError('maxStudents', capacity.limit, capacity.used);
-                results.push({ ...base, status: 'failed', message: e.message });
-                continue;
+    });
+
+    if (!dryRun && toCreate.length) {
+        const tempPasswords = toCreate.map(() => generateTempPassword());
+        const [consent, regNumbers, branchOk, hashes] = await Promise.all([
+            buildConsent(req),
+            reserveRegistrationNumbers(libraryId, toCreate.length),
+            branchId ? validateBranch(branchId, libraryId) : null,
+            hashPasswords(tempPasswords, 10)
+        ]);
+        let next = 0;
+        let stopped = null;
+        const worker = async () => {
+            while (next < toCreate.length) {
+                const k = next++;
+                const i = toCreate[k];
+                const r = parsed[i];
+                const base = { row: r.rowNumber, name: r.name, mobile: r.mobile };
+                if (stopped) { results[i] = { ...base, status: 'failed', message: stopped.message }; continue; }
+                try {
+                    const data = branchOk ? { ...r.data, branchId: branchOk } : r.data;
+                    const out = await registerStudent(libraryId, data, req, { consent, limitChecked: true, knownNew: true, branchChecked: true, registrationNumber: regNumbers[k], tempPassword: tempPasswords[k], passwordHash: hashes[k], skipReload: true });
+                    results[i] = { ...base, status: 'created', registrationNumber: out.student.registrationNumber, tempPassword: out.credentials && out.credentials.tempPassword, message: out.warnings.join('; ') || undefined };
+                } catch (e) {
+                    results[i] = { ...base, status: e.statusCode === 409 ? 'duplicate' : 'failed', message: e.message };
+                    if (e.statusCode === 403 && e.errorCode === 'PLAN_LIMIT_REACHED') { stopped = e; limitHit = limitHit || e.message; } // another admission took the last slots: stop here
+                }
             }
-            if (previewSlots !== null) previewSlots -= 1;
-            results.push({ ...base, status: 'valid' });
-            continue;
-        }
-        try {
-            const out = await registerStudent(libraryId, r.data, req);
-            results.push({ ...base, status: 'created', registrationNumber: out.student.registrationNumber, tempPassword: out.credentials && out.credentials.tempPassword, message: out.warnings.join('; ') || undefined });
-        } catch (e) {
-            results.push({ ...base, status: e.statusCode === 409 ? 'duplicate' : 'failed', message: e.message });
-            if (e.statusCode === 403) { // subscription limit: every remaining row would fail the same way
-                parsed.slice(i + 1).forEach((x) => results.push({ row: x.rowNumber, name: x.name, mobile: x.mobile, status: 'failed', message: e.message }));
-                break;
-            }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(IMPORT_CONCURRENCY, toCreate.length) }, worker));
     }
 
     const count = (s) => results.filter((x) => x.status === s).length;
     const summary = { total: results.length, created: count('created'), valid: count('valid'), duplicate: count('duplicate'), failed: count('failed') };
     if (!dryRun && req && summary.created) audit(req, 'student.import', 'Student', null, { created: summary.created, duplicate: summary.duplicate, failed: summary.failed });
-    return { dryRun, summary, results };
+    const limit = { resource: 'students', limit: capacity.limit, used: capacity.used, remaining: capacity.remaining, reached: !!limitHit };
+    return { dryRun, summary, results, limit };
 };
 
 module.exports = {
